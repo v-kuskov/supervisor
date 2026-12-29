@@ -19,9 +19,10 @@ function expectModel(modelId, respond) {
 	};
 }
 
-function reviewerVerdict(respond, reviewerOptions) {
+function reviewerVerdict(respond, reviewerOptions, reviewerContexts) {
 	return expectModel("reviewer", (context, options) => {
 		reviewerOptions.push(options);
+		reviewerContexts?.push(context);
 		assert.equal(
 			context.messages.at(-1)?.role,
 			"user",
@@ -37,19 +38,42 @@ function reviewerVerdict(respond, reviewerOptions) {
 	});
 }
 
+function reviewEvidence(context) {
+	const message = context.messages.find((message) =>
+		message.role === "user" &&
+		typeof message.content === "string" &&
+		message.content.includes('"policy":"latest-fit-v1"')
+	);
+	assert.ok(message, "normalized reviewer transcript contains bounded evidence");
+	return JSON.parse(message.content);
+}
+
 test("SDK interactive session: a completed turn is reviewed at low reasoning and done disarms", async (t) => {
 	const h = await createSdkHarness(t);
 	const reviewerOptions = [];
+	const reviewerContexts = [];
 	h.faux.setResponses([
 		goalCall(),
 		expectModel("main", () => fauxAssistantMessage("Implemented the goal.")),
-		reviewerVerdict(() => verdict("done"), reviewerOptions),
+		reviewerVerdict(() => verdict("done"), reviewerOptions, reviewerContexts),
 	]);
 
 	await h.session.prompt("Arm the goal and implement it.");
 	await h.session.waitForIdle();
 
 	assert.deepEqual(reviewerOptions.map((options) => options?.reasoning), ["low"]);
+	assert.equal(reviewerContexts.length, 1);
+	const evidence = reviewEvidence(reviewerContexts[0]);
+	const goalEvent = evidence.events.find((event) => event.type === "tool" && event.toolName === "goal");
+	assert.ok(goalEvent, "real goal tool call is included");
+	assert.equal(goalEvent.toolCallId, "goal-call");
+	assert.equal(goalEvent.arguments, JSON.stringify(GOAL));
+	assert.equal(goalEvent.outcome, "success");
+	assert.equal(goalEvent.result, "Supervisor goal armed.");
+	assert.equal(goalEvent.pairing, "paired");
+	assert.ok(evidence.events.some((event) =>
+		event.type === "assistant_text" && event.text === "Implemented the goal."
+	));
 	assert.equal(h.goalExists(), false);
 	assert.equal(h.faux.getPendingResponseCount(), 0);
 	assert.deepEqual(h.extensionErrors, []);
@@ -84,11 +108,12 @@ test("SDK interactive session: failed disarms without another main turn", async 
 test("SDK interactive session: need_work injects instructions, runs another turn, then done disarms", async (t) => {
 	const h = await createSdkHarness(t);
 	const reviewerOptions = [];
+	const reviewerContexts = [];
 	const instructions = "Add the missing regression test";
 	h.faux.setResponses([
 		goalCall(),
 		expectModel("main", () => fauxAssistantMessage("Initial implementation.")),
-		reviewerVerdict(() => verdict("need_work", instructions), reviewerOptions),
+		reviewerVerdict(() => verdict("need_work", instructions), reviewerOptions, reviewerContexts),
 		expectModel("main", (context) => {
 			const injected = context.messages.find((message) =>
 				message.role === "user" &&
@@ -97,13 +122,27 @@ test("SDK interactive session: need_work injects instructions, runs another turn
 			assert.ok(injected, "continuation reaches the next main-model request as a user message");
 			return fauxAssistantMessage("Added the regression test.");
 		}),
-		reviewerVerdict(() => verdict("done"), reviewerOptions),
+		reviewerVerdict(() => verdict("done"), reviewerOptions, reviewerContexts),
 	]);
 
 	await h.session.prompt("Arm the goal and implement it.");
 	await h.session.waitForIdle();
 
 	assert.deepEqual(reviewerOptions.map((options) => options?.reasoning), ["low", "low"]);
+	assert.equal(reviewerContexts.length, 2);
+	const firstEvidence = reviewEvidence(reviewerContexts[0]);
+	const secondEvidence = reviewEvidence(reviewerContexts[1]);
+	assert.ok(firstEvidence.events.some((event) =>
+		event.type === "assistant_text" && event.text === "Initial implementation."
+	));
+	assert.equal(firstEvidence.events.some((event) =>
+		event.type === "assistant_text" && event.text === "Added the regression test."
+	), false);
+	for (const text of ["Initial implementation.", "Added the regression test."]) {
+		assert.ok(secondEvidence.events.some((event) =>
+			event.type === "assistant_text" && event.text === text
+		), `second review includes ${text}`);
+	}
 	assert.equal(h.goalExists(), false);
 	assert.equal(h.faux.getPendingResponseCount(), 0);
 	assert.ok(h.session.messages.some((message) =>

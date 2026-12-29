@@ -1,6 +1,6 @@
 # supervisor
 
-A Pi extension for interactive main sessions that arms a persisted goal and asks an isolated reviewer model whether the final assistant message completes it, reports terminal failure, or needs concrete feasible work. The reviewer can disarm the goal or request another assistant turn with instructions. Supervisor is not registered in print, JSON, RPC, or other non-interactive sessions, including the installed subagent runner's default print/no-UI sessions.
+A Pi extension for interactive main sessions that arms a persisted goal and asks an isolated reviewer model whether bounded work evidence shows that it is complete, terminally failed, or needs concrete feasible work. The reviewer can disarm the goal or request another assistant turn with instructions. Supervisor is not registered in print, JSON, RPC, or other non-interactive sessions, including the installed subagent runner's default print/no-UI sessions.
 
 ## Install
 
@@ -70,10 +70,20 @@ Use the slash command:
 On `agent_before_settle` with outcome `completed`, supervisor loads the goal and makes one fresh model request containing only:
 
 1. The supplied goal, constraints, and definition of done.
-2. Text from the last assistant message.
-3. A final user instruction to review that answer and call exactly one decision tool. Ending with a user message keeps the request valid for providers that reject assistant-final prompts.
+2. A user-role, deterministic JSON work-evidence document projected from Pi's current `event.context.llmMessages`.
+3. A final user instruction to review that evidence and call exactly one decision tool. Ending with a user message keeps the request valid for providers that reject assistant-final prompts.
 
-It does not inspect the repository, files, session manager, earlier conversation, thinking blocks, or tool outputs. The reviewer receives exactly one plain JSON-schema tool and no repository tools. It must call `verdict` exactly once with one of three results:
+The evidence contains ordered assistant-text and tool events, not raw provider messages. Each assistant message contributes one joined, nonempty text event followed by its tool calls. A tool result pairs with the oldest earlier unmatched call with the same `toolCallId`; unmatched calls have outcome `missing_result`, and unmatched results become standalone events. Tool events include bounded arguments, text result, success/error outcome, and pairing status.
+
+Projection is deterministic: it uses no timestamps, randomness, locale-dependent formatting, or model calls, so identical input messages produce byte-identical JSON. Field limits are measured in UTF-16 code units: assistant text 2,000; serialized tool arguments 1,000; tool result text 2,000; tool call ID and tool name 128 each. Truncation avoids splitting valid surrogate pairs and is reported in each event's `truncated` field list.
+
+The complete serialized evidence document is capped at 16,000 UTF-16 code units. Selection reserves the last assistant message's text event when present, then considers every other whole event newest-first, retaining it only if the complete document stays within the cap. An oversized newer event does not stop older, smaller events from being considered. Retained events remain in their original order, and `totalEvents`/`omittedEvents` report selection losses.
+
+### Privacy and limitations
+
+The projection covers only Pi's current projected LLM context; it is not guaranteed to contain the full raw session history, which may already have been compacted or otherwise limited. User and system messages, thinking blocks, images, provider metadata, signatures, diagnostics, usage, and tool-result details/metadata are excluded by construction. The separately supplied goal is still sent to the reviewer.
+
+Tool arguments and text results can contain sensitive information. Supervisor bounds and structures this evidence but does not scan for or redact secrets. The reviewer does not inspect the repository, files, or session manager and receives exactly one plain JSON-schema tool (`verdict`) and no repository tools. It must call `verdict` exactly once with one of three results:
 
 - `{"result":"done"}`: the goal is substantively complete or only optional polish remains. Supervisor deletes the goal and does not request a continuation.
 - `{"result":"failed"}`: the final message reports failure, infeasibility, or a hard blocker. This is also terminal; supervisor deletes the goal and does not demand workarounds.

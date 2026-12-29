@@ -2,7 +2,7 @@
   "name": "supervisor",
   "version": "0.1.0",
   "private": true,
-  "description": "Pi extension that reviews the final assistant message against a persisted goal before settlement.",
+  "description": "Pi extension that reviews bounded work evidence against a persisted goal before settlement.",
   "keywords": [
     "pi-package",
     "pi-extension",

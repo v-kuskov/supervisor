@@ -325,12 +325,30 @@ test("model settings split at the first slash", async (t) => {
 	assert.equal(MODEL_SETTING, "routerai/mistralai/mistral-5-nano");
 });
 
-test("review contains only the goal and final assistant text with one verdict tool", async (t) => {
+function llmContext(messages) {
+	return {
+		contextEntries: [],
+		contextMessages: [],
+		llmMessages: messages,
+		pendingMessages: [],
+		canContinue: false,
+	};
+}
+
+function reviewEvidence(call) {
+	assert.equal(call.context.messages[1].role, "user");
+	const source = call.context.messages[1].content;
+	assert.equal(typeof source, "string");
+	return { source, evidence: JSON.parse(source) };
+}
+
+test("review contains the goal and bounded work evidence with one verdict tool", async (t) => {
 	const h = createHarness(t);
 	await h.setGoal();
 	h.queue(verdict("done"));
 	const finalAssistant = assistant("Final answer", [
 		{ type: "thinking", thinking: "private reasoning marker" },
+		{ type: "image", data: "private-image-marker", mimeType: "image/png" },
 		{
 			type: "toolCall",
 			id: "repository-call",
@@ -347,6 +365,7 @@ test("review contains only the goal and final assistant text with one verdict to
 		diagnostics: [{ type: "private", message: "private-diagnostic-marker" }],
 	});
 	finalAssistant.content[0].textSignature = "private-signature-marker";
+	finalAssistant.usage.totalTokens = 987654;
 	const messages = [
 		{ role: "system", content: "earlier system marker", timestamp: 0 },
 		{ role: "user", content: "earlier user marker", timestamp: 1 },
@@ -355,8 +374,14 @@ test("review contains only the goal and final assistant text with one verdict to
 			role: "toolResult",
 			toolCallId: "old-tool",
 			toolName: "read",
-			content: [{ type: "text", text: "tool output marker" }],
+			content: [
+				{ type: "text", text: "tool output marker" },
+				{ type: "image", data: "private-result-image-marker", mimeType: "image/png" },
+			],
 			isError: false,
+			details: { secret: "private-details-marker" },
+			usage: { totalTokens: 999 },
+			metadata: { secret: "private-metadata-marker" },
 			timestamp: 2,
 		},
 		{ role: "user", content: "latest user marker", timestamp: 3 },
@@ -377,21 +402,29 @@ test("review contains only the goal and final assistant text with one verdict to
 	assert.equal(context.messages.length, 3);
 	assert.equal(context.messages[0].role, "user");
 	assert.deepEqual(JSON.parse(context.messages[0].content), GOAL);
-	assert.equal(context.messages[1].role, "assistant");
-	assert.deepEqual(context.messages[1].content, [{ type: "text", text: "Final answer" }]);
-	assert.equal(context.messages[1].api, "openai-completions");
-	assert.equal(context.messages[1].provider, "routerai");
-	assert.equal(context.messages[1].model, "mistralai/mistral-5-nano");
-	assert.deepEqual(Object.keys(context.messages[1]).sort(), [
-		"api",
-		"content",
-		"model",
-		"provider",
-		"role",
-		"stopReason",
-		"timestamp",
-		"usage",
+	assert.equal(context.messages[1].role, "user");
+	assert.deepEqual(Object.keys(context.messages[1]).sort(), ["content", "role", "timestamp"]);
+	const evidence = JSON.parse(context.messages[1].content);
+	assert.equal(evidence.version, 1);
+	assert.equal(evidence.policy, "latest-fit-v1");
+	assert.equal(evidence.budgetCodeUnits, 16000);
+	assert.equal(evidence.totalEvents, 4);
+	assert.equal(evidence.omittedEvents, 0);
+	assert.deepEqual(evidence.events.map((event) => event.type), [
+		"assistant_text",
+		"tool",
+		"assistant_text",
+		"tool",
 	]);
+	assert.equal(evidence.events[0].text, "older assistant marker");
+	assert.equal(evidence.events[1].pairing, "unmatched_result");
+	assert.equal(evidence.events[1].result, "tool output marker");
+	assert.equal(evidence.events[2].text, "Final answer");
+	assert.equal(evidence.events[3].toolCallId, "repository-call");
+	assert.equal(evidence.events[3].toolName, "read");
+	assert.equal(evidence.events[3].arguments, JSON.stringify({ path: "private-file-marker" }));
+	assert.equal(evidence.events[3].outcome, "missing_result");
+	assert.equal(evidence.events[3].pairing, "unmatched_call");
 	assert.equal(context.messages[2].role, "user");
 	assert.equal(
 		context.messages[2].content,
@@ -412,11 +445,12 @@ test("review contains only the goal and final assistant text with one verdict to
 	for (const marker of [
 		"earlier system marker",
 		"earlier user marker",
-		"older assistant marker",
-		"tool output marker",
 		"latest user marker",
 		"private reasoning marker",
-		"private-file-marker",
+		"private-image-marker",
+		"private-result-image-marker",
+		"private-details-marker",
+		"private-metadata-marker",
 		"private-response-marker",
 		"private-thinking-marker",
 		"private-diagnostic-marker",
@@ -426,11 +460,209 @@ test("review contains only the goal and final assistant text with one verdict to
 	]) {
 		assert.equal(serialized.includes(marker), false, marker);
 	}
+	assert.equal(context.messages[1].content.includes("987654"), false);
+	assert.equal(context.messages[1].content.includes("999"), false);
 	assert.equal(options.reasoning, "low");
 	assert.equal(Object.hasOwn(options, "thinkingBudgets"), false);
 	assert.equal(Object.hasOwn(options, "toolChoice"), false);
 	assert.match(context.systemPrompt, /Do not inspect files/);
 	assert.match(context.systemPrompt, /Do not nitpick wording/);
+});
+
+test("review evidence pairs tool calls with results and keeps unmatched results", async (t) => {
+	const h = createHarness(t);
+	await h.setGoal();
+	h.queue(verdict("done"));
+	const firstCall = {
+		type: "toolCall",
+		id: "call-1",
+		name: "test",
+		arguments: { command: "npm test" },
+		thoughtSignature: "private-tool-signature",
+		namespace: "private-namespace",
+	};
+	const secondCall = {
+		type: "toolCall",
+		id: "call-2",
+		name: "test",
+		arguments: { command: "npm run check" },
+	};
+	await h.settle({
+		context: llmContext([
+			assistant("Running checks", [firstCall]),
+			{
+				role: "toolResult",
+				toolCallId: "call-1",
+				toolName: "test",
+				content: [{ type: "text", text: "ok" }],
+				isError: false,
+				timestamp: 2,
+			},
+			assistant("Check failed", [secondCall]),
+			{
+				role: "toolResult",
+				toolCallId: "call-2",
+				toolName: "test",
+				content: [{ type: "text", text: "typecheck failed" }],
+				isError: true,
+				timestamp: 3,
+			},
+			assistant("Final report"),
+			{
+				role: "toolResult",
+				toolCallId: "orphan",
+				toolName: "read",
+				content: [{ type: "text", text: "orphan output" }],
+				isError: false,
+				timestamp: 4,
+			},
+		]),
+	});
+
+	const { source, evidence } = reviewEvidence(h.modelCalls[0]);
+	assert.deepEqual(evidence.events.map((event) => event.type), [
+		"assistant_text",
+		"tool",
+		"assistant_text",
+		"tool",
+		"assistant_text",
+		"tool",
+	]);
+	assert.deepEqual(evidence.events[1], {
+		type: "tool",
+		toolCallId: "call-1",
+		toolName: "test",
+		arguments: '{"command":"npm test"}',
+		outcome: "success",
+		result: "ok",
+		pairing: "paired",
+		truncated: [],
+	});
+	assert.equal(evidence.events[3].outcome, "error");
+	assert.equal(evidence.events[3].result, "typecheck failed");
+	assert.equal(evidence.events[3].pairing, "paired");
+	assert.deepEqual(evidence.events[5], {
+		type: "tool",
+		toolCallId: "orphan",
+		toolName: "read",
+		arguments: null,
+		outcome: "success",
+		result: "orphan output",
+		pairing: "unmatched_result",
+		truncated: [],
+	});
+	assert.equal(source.includes("private-tool-signature"), false);
+	assert.equal(source.includes("private-namespace"), false);
+});
+
+test("review evidence bounds every field without splitting surrogate pairs", async (t) => {
+	const h = createHarness(t);
+	await h.setGoal();
+	h.queue(verdict("done"));
+	const id = `${"i".repeat(127)}😀tail`;
+	const call = {
+		type: "toolCall",
+		id,
+		name: "n".repeat(129),
+		arguments: { value: `${"a".repeat(989)}😀tail` },
+	};
+	const result = `${"r".repeat(1999)}😀tail`;
+	const finalText = `${"t".repeat(1999)}😀tail`;
+	await h.settle({
+		context: llmContext([
+			assistant("Working", [call]),
+			{
+				role: "toolResult",
+				toolCallId: id,
+				toolName: call.name,
+				content: [{ type: "text", text: result }],
+				isError: false,
+				timestamp: 2,
+			},
+			assistant(finalText),
+		]),
+	});
+
+	const { source, evidence } = reviewEvidence(h.modelCalls[0]);
+	const tool = evidence.events.find((event) => event.type === "tool");
+	const final = evidence.events.at(-1);
+	assert.equal(tool.toolCallId, "i".repeat(127));
+	assert.equal(tool.toolName, "n".repeat(128));
+	assert.equal(tool.arguments, `{"value":"${"a".repeat(989)}`);
+	assert.equal(tool.result, "r".repeat(1999));
+	assert.deepEqual(tool.truncated, ["toolCallId", "toolName", "arguments", "result"]);
+	assert.equal(final.text, "t".repeat(1999));
+	assert.deepEqual(final.truncated, ["text"]);
+	for (const value of [tool.toolCallId, tool.toolName, tool.arguments, tool.result, final.text]) {
+		assert.equal(value.isWellFormed(), true);
+	}
+	assert.equal(source.length <= 16000, true);
+});
+
+test("review evidence enforces the total budget with newest-fit selection", async (t) => {
+	const h = createHarness(t);
+	await h.setGoal();
+	h.queue(verdict("done"));
+	const largeTexts = Array.from({ length: 9 }, (_, index) => {
+		const prefix = `large-${index + 1}-`;
+		return prefix + "x".repeat(2000 - prefix.length);
+	});
+	await h.settle({
+		context: llmContext([
+			assistant("old-small"),
+			...largeTexts.map((text) => assistant(text)),
+			assistant("final-marker"),
+		]),
+	});
+
+	const { source, evidence } = reviewEvidence(h.modelCalls[0]);
+	assert.equal(source.length <= 16000, true);
+	assert.equal(evidence.totalEvents, 11);
+	assert.equal(evidence.omittedEvents, 2);
+	assert.equal(evidence.events.length, 9);
+	assert.equal(evidence.events[0].text, "old-small");
+	assert.deepEqual(
+		evidence.events.slice(1, -1).map((event) => event.text.split("-")[1]),
+		["3", "4", "5", "6", "7", "8", "9"],
+	);
+	assert.equal(evidence.events.at(-1).text, "final-marker");
+});
+
+test("review evidence is byte-identical across repeated settlements", async (t) => {
+	const h = createHarness(t);
+	await h.setGoal();
+	h.queue(
+		verdict("need_work", "Keep going"),
+		verdict("need_work", "Keep going"),
+	);
+	const call = {
+		type: "toolCall",
+		id: "stable-call",
+		name: "test",
+		arguments: { value: 1 },
+	};
+	const overrides = {
+		context: llmContext([
+			assistant("Earlier text", [call]),
+			{
+				role: "toolResult",
+				toolCallId: "stable-call",
+				toolName: "test",
+				content: [{ type: "text", text: "stable result" }],
+				isError: false,
+				timestamp: 2,
+			},
+			assistant("Final text"),
+		]),
+	};
+	await h.settle(overrides);
+	await h.settle(overrides);
+
+	assert.equal(h.modelCalls.length, 2);
+	const first = reviewEvidence(h.modelCalls[0]).source;
+	const second = reviewEvidence(h.modelCalls[1]).source;
+	assert.equal(second, first);
+	assert.equal(h.goalExists(), true);
 });
 
 test("need_work keeps requesting turns while work remains", async (t) => {

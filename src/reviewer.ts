@@ -1,15 +1,7 @@
-import type {
-	Api,
-	AssistantMessage,
-	Context,
-	Message,
-	Model,
-	TextContent,
-	Tool,
-	ToolCall,
-} from "@earendil-works/pi-ai";
+import type { AssistantMessage, Context, Message, Tool, ToolCall } from "@earendil-works/pi-ai";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { Goal } from "./goal.ts";
+import { projectReviewEvidence } from "./review-context.ts";
 
 interface ModelReference {
 	provider: string;
@@ -25,9 +17,10 @@ export type ReviewOutcome =
 	| { status: "error"; reason: string }
 	| { status: "aborted" };
 
-const REVIEW_PROMPT = `You are an isolated supervisor reviewing one final assistant message against one persisted goal.
-Judge only whether that assistant message substantively satisfies the supplied goal, constraints, and definition of done.
-Do not inspect files, repository state, earlier conversation, or tool outputs. No repository tools are available.
+const REVIEW_PROMPT = `You are an isolated supervisor reviewing bounded work evidence against one persisted goal.
+Judge only whether the supplied assistant text and tool evidence substantively satisfy the goal, constraints, and definition of done.
+Distinguish reported claims from tool results that prove them. Treat truncated or omitted evidence as incomplete, not as proof of failure.
+Do not inspect files or repository state. No repository tools are available.
 Do not nitpick wording or minor details. Call verdict exactly once with one of these results:
 - {"result":"done"} when the goal is substantively complete or only optional polish remains.
 - {"result":"failed"} when the final message reports that the attempt failed, is infeasible, or is blocked. Treat this as terminal; do not demand hacky workarounds or a solution at any cost, especially when it would violate constraints.
@@ -74,38 +67,6 @@ function parseModelReference(settings: unknown): ModelReference | undefined {
 	const provider = value.slice(0, slash).trim();
 	const modelId = value.slice(slash + 1).trim();
 	return provider && modelId ? { provider, modelId } : undefined;
-}
-
-function lastAssistant(messages: readonly Message[]): AssistantMessage | undefined {
-	return messages.findLast((message): message is AssistantMessage => message.role === "assistant");
-}
-
-function textOnlyAssistant(message: AssistantMessage, model: Model<Api>): AssistantMessage {
-	const text = message.content
-		.filter((block): block is TextContent => block.type === "text")
-		.map((block) => block.text)
-		.join("\n");
-	return {
-		role: "assistant",
-		content: text ? [{ type: "text", text }] : [],
-		api: model.api,
-		provider: model.provider,
-		model: model.id,
-		usage: emptyUsage(),
-		stopReason: "stop",
-		timestamp: Date.now(),
-	};
-}
-
-function emptyUsage(): AssistantMessage["usage"] {
-	return {
-		input: 0,
-		output: 0,
-		cacheRead: 0,
-		cacheWrite: 0,
-		totalTokens: 0,
-		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-	};
 }
 
 function parseVerdict(message: AssistantMessage): ReviewOutcome {
@@ -165,8 +126,8 @@ export async function reviewGoal(
 			warning: 'top-level setting "supervisor" must be a nonempty "provider/modelId" string; goal remains armed',
 		};
 	}
-	const assistant = lastAssistant(messages);
-	if (!assistant) {
+	const evidence = projectReviewEvidence(messages);
+	if (!evidence) {
 		return {
 			status: "skipped",
 			warning: "no final assistant message was available; goal remains armed",
@@ -189,6 +150,11 @@ export async function reviewGoal(
 			}),
 			timestamp: Date.now(),
 		};
+		const evidenceMessage: Message = {
+			role: "user",
+			content: evidence,
+			timestamp: Date.now(),
+		};
 		const decisionMessage: Message = {
 			role: "user",
 			content: "Review the assistant message above against the supplied goal. Call exactly one decision tool.",
@@ -196,7 +162,7 @@ export async function reviewGoal(
 		};
 		const context: Context = {
 			systemPrompt: REVIEW_PROMPT,
-			messages: [goalMessage, textOnlyAssistant(assistant, model), decisionMessage],
+			messages: [goalMessage, evidenceMessage, decisionMessage],
 			tools: REVIEW_TOOLS,
 		};
 		// Pi defaults omitted reasoning to off, which RouterAI rejects for the
