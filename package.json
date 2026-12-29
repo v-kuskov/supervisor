@@ -1,0 +1,44 @@
+{
+  "name": "supervisor",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Pi extension that reviews the final assistant message against a persisted goal before settlement.",
+  "keywords": [
+    "pi-package",
+    "pi-extension",
+    "supervisor",
+    "goal"
+  ],
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "node --experimental-strip-types --test test/*.test.mjs",
+    "test:loader": "node test/loader.smoke.mjs",
+    "check": "npm run typecheck && npm test && npm run test:loader"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-ai": "*",
+    "@earendil-works/pi-coding-agent": "*",
+    "typebox": "*"
+  },
+  "devDependencies": {
+    "@earendil-works/pi-ai": "1.11.0",
+    "@earendil-works/pi-coding-agent": "1.11.0",
+    "@types/node": "^22.19.0",
+    "typebox": "1.3.27",
+    "typescript": "^5.9.3"
+  },
+  "pi": {
+    "extensions": [
+      "./src/index.ts"
+    ]
+  },
+  "files": [
+    "src/",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=22.19.0"
+  }
+}

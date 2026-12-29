@@ -1,0 +1,178 @@
+import type {
+	AssistantMessage,
+	Context,
+	Message,
+	TextContent,
+	Tool,
+	ToolCall,
+} from "@earendil-works/pi-ai";
+import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { Goal } from "./goal.ts";
+
+export interface ModelReference {
+	provider: string;
+	modelId: string;
+}
+
+export type ReviewOutcome =
+	| { status: "done" }
+	| { status: "continue"; content: string }
+	| { status: "invalid"; reason: string }
+	| { status: "error"; reason: string }
+	| { status: "aborted" };
+
+const REVIEW_PROMPT = `You are an isolated supervisor reviewing one final assistant message against one persisted goal.
+Judge only whether that assistant message substantively satisfies the supplied goal, constraints, and definition of done.
+Do not inspect files, repository state, earlier conversation, or tool outputs. No repository tools are available.
+Do not nitpick wording or minor details. Call done when only optional polish remains.
+Call continue only when concrete substantive work is unfinished, and name that work in unfinishedWork.`;
+
+const REVIEW_TOOLS: Tool[] = [
+	{
+		name: "done",
+		description: "The final assistant message substantively satisfies the goal; disarm the supervisor.",
+		parameters: {
+			type: "object",
+			properties: {},
+			additionalProperties: false,
+		},
+	},
+	{
+		name: "continue",
+		description: "Concrete substantive work remains; request one more assistant turn.",
+		parameters: {
+			type: "object",
+			properties: {
+				unfinishedWork: {
+					type: "string",
+					minLength: 1,
+					description: "Specific unfinished work for the next assistant turn.",
+				},
+			},
+			required: ["unfinishedWork"],
+			additionalProperties: false,
+		},
+	},
+];
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function errorText(error: unknown): string {
+	return error instanceof Error ? error.message : String(error);
+}
+
+export function parseModelReference(settings: unknown): ModelReference | undefined {
+	if (!isRecord(settings) || typeof settings.supervisor !== "string") return undefined;
+	const value = settings.supervisor.trim();
+	const slash = value.indexOf("/");
+	if (slash < 0) return undefined;
+	const provider = value.slice(0, slash).trim();
+	const modelId = value.slice(slash + 1).trim();
+	return provider && modelId ? { provider, modelId } : undefined;
+}
+
+export function lastAssistant(messages: readonly Message[]): AssistantMessage | undefined {
+	return messages.findLast((message): message is AssistantMessage => message.role === "assistant");
+}
+
+function textOnlyAssistant(message: AssistantMessage): AssistantMessage {
+	const text = message.content
+		.filter((block): block is TextContent => block.type === "text")
+		.map((block) => block.text)
+		.join("\n");
+	return {
+		...message,
+		content: text ? [{ type: "text", text }] : [],
+	};
+}
+
+function parseDecision(message: AssistantMessage): ReviewOutcome {
+	const calls = message.content.filter((block): block is ToolCall => block.type === "toolCall");
+	if (calls.length !== 1) {
+		return { status: "invalid", reason: "expected exactly one done or continue tool call" };
+	}
+	const call = calls[0]!;
+	if (call.argumentsError || !isRecord(call.arguments)) {
+		return { status: "invalid", reason: "the reviewer tool arguments are malformed" };
+	}
+
+	if (call.name === "done") {
+		return Object.keys(call.arguments).length === 0
+			? { status: "done" }
+			: { status: "invalid", reason: "done does not accept arguments" };
+	}
+	if (call.name === "continue") {
+		const keys = Object.keys(call.arguments);
+		const unfinishedWork = call.arguments.unfinishedWork;
+		if (
+			keys.length !== 1 ||
+			keys[0] !== "unfinishedWork" ||
+			typeof unfinishedWork !== "string" ||
+			unfinishedWork.trim().length === 0
+		) {
+			return {
+				status: "invalid",
+				reason: "continue requires one nonempty unfinishedWork string",
+			};
+		}
+		return { status: "continue", content: unfinishedWork.trim() };
+	}
+	return { status: "invalid", reason: `unknown reviewer tool ${call.name}` };
+}
+
+export async function reviewGoal(
+	ctx: ExtensionContext,
+	goal: Goal,
+	assistant: AssistantMessage,
+	reference: ModelReference,
+): Promise<ReviewOutcome> {
+	if (ctx.signal?.aborted) return { status: "aborted" };
+	try {
+		const model = ctx.modelRegistry.find(reference.provider, reference.modelId);
+		if (!model) {
+			return {
+				status: "error",
+				reason: `model ${reference.provider}/${reference.modelId} is not registered`,
+			};
+		}
+		const goalMessage: Message = {
+			role: "user",
+			content: JSON.stringify({
+				goal: goal.goal,
+				constraints: goal.constraints,
+				definitionOfDone: goal.definitionOfDone,
+			}),
+			timestamp: Date.now(),
+		};
+		const decisionMessage: Message = {
+			role: "user",
+			content: "Review the assistant message above against the supplied goal. Call exactly one decision tool.",
+			timestamp: Date.now(),
+		};
+		const context: Context = {
+			systemPrompt: REVIEW_PROMPT,
+			messages: [goalMessage, textOnlyAssistant(assistant), decisionMessage],
+			tools: REVIEW_TOOLS,
+		};
+		// Pi defaults omitted reasoning to off, which RouterAI rejects for the
+		// configured model. Request its supported low level explicitly.
+		const message = await ctx.modelRegistry.streamSimple(model, context, {
+			signal: ctx.signal,
+			reasoning: "low",
+		}).result();
+		if (ctx.signal?.aborted || message.stopReason === "aborted") return { status: "aborted" };
+		if (message.stopReason === "error" || message.errorMessage) {
+			return {
+				status: "error",
+				reason: message.errorMessage ?? `reviewer stopped with ${message.stopReason}`,
+			};
+		}
+		return parseDecision(message);
+	} catch (error) {
+		return ctx.signal?.aborted
+			? { status: "aborted" }
+			: { status: "error", reason: errorText(error) };
+	}
+}
