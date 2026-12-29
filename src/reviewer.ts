@@ -11,7 +11,7 @@ import type {
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { Goal } from "./goal.ts";
 
-export interface ModelReference {
+interface ModelReference {
 	provider: string;
 	modelId: string;
 }
@@ -19,6 +19,7 @@ export interface ModelReference {
 export type ReviewOutcome =
 	| { status: "done" }
 	| { status: "continue"; content: string }
+	| { status: "skipped"; warning: string }
 	| { status: "invalid"; reason: string }
 	| { status: "error"; reason: string }
 	| { status: "aborted" };
@@ -65,7 +66,7 @@ function errorText(error: unknown): string {
 	return error instanceof Error ? error.message : String(error);
 }
 
-export function parseModelReference(settings: unknown): ModelReference | undefined {
+function parseModelReference(settings: unknown): ModelReference | undefined {
 	if (!isRecord(settings) || typeof settings.supervisor !== "string") return undefined;
 	const value = settings.supervisor.trim();
 	const slash = value.indexOf("/");
@@ -75,7 +76,7 @@ export function parseModelReference(settings: unknown): ModelReference | undefin
 	return provider && modelId ? { provider, modelId } : undefined;
 }
 
-export function lastAssistant(messages: readonly Message[]): AssistantMessage | undefined {
+function lastAssistant(messages: readonly Message[]): AssistantMessage | undefined {
 	return messages.findLast((message): message is AssistantMessage => message.role === "assistant");
 }
 
@@ -144,10 +145,24 @@ function parseDecision(message: AssistantMessage): ReviewOutcome {
 export async function reviewGoal(
 	ctx: ExtensionContext,
 	goal: Goal,
-	assistant: AssistantMessage,
-	reference: ModelReference,
+	settings: unknown,
+	messages: readonly Message[],
 ): Promise<ReviewOutcome> {
 	if (ctx.signal?.aborted) return { status: "aborted" };
+	const reference = parseModelReference(settings);
+	if (!reference) {
+		return {
+			status: "skipped",
+			warning: 'top-level setting "supervisor" must be a nonempty "provider/modelId" string; goal remains armed',
+		};
+	}
+	const assistant = lastAssistant(messages);
+	if (!assistant) {
+		return {
+			status: "skipped",
+			warning: "no final assistant message was available; goal remains armed",
+		};
+	}
 	try {
 		const model = ctx.modelRegistry.find(reference.provider, reference.modelId);
 		if (!model) {

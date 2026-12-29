@@ -1,11 +1,7 @@
 import { Type, type Static } from "typebox";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { deleteGoal, readGoal, writeGoal, type Goal } from "./goal.ts";
-import {
-	lastAssistant,
-	parseModelReference,
-	reviewGoal,
-} from "./reviewer.ts";
+import { reviewGoal } from "./reviewer.ts";
 
 const MAX_CONTINUATIONS = 3;
 
@@ -141,22 +137,16 @@ export default function supervisorExtension(pi: ExtensionAPI): void {
 			warn(ctx, `could not read settings; goal remains armed: ${errorText(error)}`);
 			return undefined;
 		}
-		const reference = parseModelReference(settings);
-		if (!reference) {
-			warn(
-				ctx,
-				'top-level setting "supervisor" must be a nonempty "provider/modelId" string; goal remains armed',
-			);
-			return undefined;
-		}
-		const assistant = lastAssistant(event.context.llmMessages);
-		if (!assistant) {
-			warn(ctx, "no final assistant message was available; goal remains armed");
-			return undefined;
-		}
-
-		const review = await reviewGoal(ctx, current.goal, assistant, reference);
+		const review = await reviewGoal(
+			ctx,
+			current.goal,
+			settings,
+			event.context.llmMessages,
+		);
 		switch (review.status) {
+			case "skipped":
+				warn(ctx, review.warning);
+				return undefined;
 			case "done": {
 				try {
 					await deleteGoal(ctx.cwd);

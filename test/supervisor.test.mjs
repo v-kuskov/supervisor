@@ -263,6 +263,27 @@ test("a settings failure warns without a review or continuation", async (t) => {
 	assert.match(h.notifications.at(-1).message, /settings unavailable/);
 });
 
+test("a missing final assistant message warns without a review or continuation", async (t) => {
+	const h = createHarness(t);
+	await h.setGoal();
+	const result = await h.settle({
+		context: {
+			contextEntries: [],
+			contextMessages: [],
+			llmMessages: [{ role: "user", content: "Request only", timestamp: 1 }],
+			pendingMessages: [],
+			canContinue: false,
+		},
+	});
+	assert.equal(result, undefined);
+	assert.equal(h.goalExists(), true);
+	assert.equal(h.findCalls.length, 0);
+	assert.equal(h.modelCalls.length, 0);
+	assert.equal(h.notifications.at(-1).type, "warning");
+	assert.match(h.notifications.at(-1).message, /no final assistant message/);
+	assert.match(h.notifications.at(-1).message, /goal remains armed/);
+});
+
 test("an unresolved configured model warns without a review or continuation", async (t) => {
 	const h = createHarness(t, { modelFound: false });
 	await h.setGoal();
