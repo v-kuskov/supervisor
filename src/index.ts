@@ -147,16 +147,16 @@ export default function supervisorExtension(pi: ExtensionAPI): void {
 			case "skipped":
 				warn(ctx, review.warning);
 				return undefined;
-			case "done": {
-				try {
-					await deleteGoal(ctx.cwd);
-					continuations = 0;
-				} catch (error) {
-					warn(ctx, `review passed but the goal could not be disarmed: ${errorText(error)}`);
+			case "verdict": {
+				if (review.unfinishedWork === undefined) {
+					try {
+						await deleteGoal(ctx.cwd);
+						continuations = 0;
+					} catch (error) {
+						warn(ctx, `review passed but the goal could not be disarmed: ${errorText(error)}`);
+					}
+					return undefined;
 				}
-				return undefined;
-			}
-			case "continue": {
 				continuations += 1;
 				return {
 					entries: [
@@ -164,7 +164,7 @@ export default function supervisorExtension(pi: ExtensionAPI): void {
 						{
 							type: "custom_message" as const,
 							customType: "supervisor",
-							content: review.content,
+							content: review.unfinishedWork,
 							display: true,
 						},
 					],

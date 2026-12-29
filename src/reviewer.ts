@@ -17,8 +17,7 @@ interface ModelReference {
 }
 
 export type ReviewOutcome =
-	| { status: "done" }
-	| { status: "continue"; content: string }
+	| { status: "verdict"; unfinishedWork?: string }
 	| { status: "skipped"; warning: string }
 	| { status: "invalid"; reason: string }
 	| { status: "error"; reason: string }
@@ -99,7 +98,7 @@ function emptyUsage(): AssistantMessage["usage"] {
 	};
 }
 
-function parseDecision(message: AssistantMessage): ReviewOutcome {
+function parseVerdict(message: AssistantMessage): ReviewOutcome {
 	const calls = message.content.filter((block): block is ToolCall => block.type === "toolCall");
 	if (calls.length !== 1) {
 		return { status: "invalid", reason: "expected exactly one verdict tool call" };
@@ -112,7 +111,7 @@ function parseDecision(message: AssistantMessage): ReviewOutcome {
 		return { status: "invalid", reason: "the reviewer tool arguments are malformed" };
 	}
 	const keys = Object.keys(call.arguments);
-	if (keys.length === 0) return { status: "done" };
+	if (keys.length === 0) return { status: "verdict" };
 	const unfinishedWork = call.arguments.unfinishedWork;
 	if (
 		keys.length !== 1 ||
@@ -125,7 +124,7 @@ function parseDecision(message: AssistantMessage): ReviewOutcome {
 			reason: "verdict accepts no arguments or one nonempty unfinishedWork string",
 		};
 	}
-	return { status: "continue", content: unfinishedWork.trim() };
+	return { status: "verdict", unfinishedWork: unfinishedWork.trim() };
 }
 
 export async function reviewGoal(
@@ -189,7 +188,7 @@ export async function reviewGoal(
 				reason: message.errorMessage ?? `reviewer stopped with ${message.stopReason}`,
 			};
 		}
-		return parseDecision(message);
+		return parseVerdict(message);
 	} catch (error) {
 		return ctx.signal?.aborted
 			? { status: "aborted" }

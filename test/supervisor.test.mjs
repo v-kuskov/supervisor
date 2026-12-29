@@ -7,9 +7,8 @@ import {
 	GOAL,
 	MODEL_SETTING,
 	assistant,
-	continueReview,
+	verdict,
 	createHarness,
-	doneReview,
 	reviewCall,
 	reviewError,
 } from "./helpers.mjs";
@@ -81,7 +80,7 @@ for (const action of ["off", "clear"]) {
 test("failed off leaves the continuation cap intact", async (t) => {
 	const h = createHarness(t);
 	await h.setGoal();
-	h.queue(continueReview("one"), continueReview("two"));
+	h.queue(verdict("one"), verdict("two"));
 	await h.settle();
 	await h.settle();
 
@@ -93,7 +92,7 @@ test("failed off leaves the continuation cap intact", async (t) => {
 
 	rmSync(h.goalPath, { recursive: true });
 	h.armDirect();
-	h.queue(continueReview("three"), continueReview("four"));
+	h.queue(verdict("three"), verdict("four"));
 	const third = await h.settle();
 	assert.equal(third.continue, true);
 	const capped = await h.settle();
@@ -105,7 +104,7 @@ test("failed off leaves the continuation cap intact", async (t) => {
 test("an empty verdict disarms without requesting another turn", async (t) => {
 	const h = createHarness(t);
 	await h.setGoal();
-	h.queue(doneReview());
+	h.queue(verdict());
 
 	const result = await h.settle();
 	assert.equal(result, undefined);
@@ -116,7 +115,7 @@ test("an empty verdict disarms without requesting another turn", async (t) => {
 test("a verdict with unfinished work preserves entries, injects a user-role message, and requests a turn", async (t) => {
 	const h = createHarness(t);
 	await h.setGoal();
-	h.queue(continueReview("  Add the missing regression test  "));
+	h.queue(verdict("  Add the missing regression test  "));
 	const existing = { type: "custom", customType: "existing", data: { value: 1 } };
 
 	const result = await h.settle({ entries: [existing] });
@@ -150,7 +149,7 @@ test("a verdict with unfinished work preserves entries, injects a user-role mess
 
 test("blank verdict work and malformed reviewer output leave the goal armed", async (t) => {
 	for (const [name, review] of [
-		["blank verdict work", continueReview("   ")],
+		["blank verdict work", verdict("   ")],
 		["prose instead of a tool", assistant("Looks finished")],
 		["verdict with extra arguments", reviewCall("verdict", { reason: "finished" })],
 		["unknown tool", reviewCall("inspect", {})],
@@ -192,7 +191,7 @@ test("an aborted review leaves the goal armed and does not continue", async (t) 
 	await h.setGoal();
 	h.queue(() => {
 		controller.abort();
-		return continueReview();
+		return verdict("Finish the remaining work");
 	});
 
 	const result = await h.settle();
@@ -298,7 +297,7 @@ test("an unresolved configured model warns without a review or continuation", as
 test("model settings split at the first slash", async (t) => {
 	const h = createHarness(t);
 	await h.setGoal();
-	h.queue(doneReview());
+	h.queue(verdict());
 	await h.settle();
 	assert.deepEqual(h.findCalls, [
 		{ provider: "routerai", modelId: "mistralai/mistral-5-nano" },
@@ -309,7 +308,7 @@ test("model settings split at the first slash", async (t) => {
 test("review contains only the goal and final assistant text with one verdict tool", async (t) => {
 	const h = createHarness(t);
 	await h.setGoal();
-	h.queue(doneReview());
+	h.queue(verdict());
 	const finalAssistant = assistant("Final answer", [
 		{ type: "thinking", thinking: "private reasoning marker" },
 		{
@@ -412,7 +411,7 @@ test("review contains only the goal and final assistant text with one verdict to
 test("three valid continuations are allowed; the next settle disarms without review", async (t) => {
 	const h = createHarness(t);
 	await h.setGoal();
-	h.queue(continueReview("one"), continueReview("two"), continueReview("three"));
+	h.queue(verdict("one"), verdict("two"), verdict("three"));
 
 	for (let index = 0; index < 3; index += 1) {
 		const result = await h.settle();
@@ -435,11 +434,11 @@ test("a successful new goal and session start reset the continuation cap", async
 			const h = createHarness(t);
 			await h.setGoal();
 			h.queue(
-				continueReview("one"),
-				continueReview("two"),
-				continueReview("three"),
-				continueReview("four"),
-				continueReview("five"),
+				verdict("one"),
+				verdict("two"),
+				verdict("three"),
+				verdict("four"),
+				verdict("five"),
 			);
 			await h.settle();
 			await h.settle();
@@ -469,12 +468,12 @@ test("off and an empty verdict reset the cap even if a goal file is later restor
 			const h = createHarness(t);
 			await h.setGoal();
 			h.queue(
-				continueReview("one"),
-				continueReview("two"),
-				...(reset === "verdict" ? [doneReview()] : []),
-				continueReview("three"),
-				continueReview("four"),
-				continueReview("five"),
+				verdict("one"),
+				verdict("two"),
+				...(reset === "verdict" ? [verdict()] : []),
+				verdict("three"),
+				verdict("four"),
+				verdict("five"),
 			);
 			await h.settle();
 			await h.settle();

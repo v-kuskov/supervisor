@@ -55,12 +55,11 @@ export function reviewError(message = "provider failed") {
 	return { ...assistant("", [], "error"), errorMessage: message };
 }
 
-export function doneReview() {
-	return reviewCall("verdict");
-}
-
-export function continueReview(content = "Finish the remaining work") {
-	return reviewCall("verdict", { unfinishedWork: content });
+export function verdict(unfinishedWork) {
+	return reviewCall(
+		"verdict",
+		unfinishedWork === undefined ? {} : { unfinishedWork },
+	);
 }
 
 export function createHarness(t, options = {}) {

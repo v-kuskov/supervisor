@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
-import { GOAL, continueReview, doneReview } from "./helpers.mjs";
+import { GOAL, verdict } from "./helpers.mjs";
 import { createSdkHarness } from "./sdk-helpers.mjs";
 
 function goalCall() {
@@ -18,7 +18,7 @@ function expectModel(modelId, respond) {
 	};
 }
 
-function reviewerDecision(decision, reviewerOptions) {
+function reviewerVerdict(respond, reviewerOptions) {
 	return expectModel("reviewer", (context, options) => {
 		reviewerOptions.push(options);
 		assert.equal(
@@ -32,7 +32,7 @@ function reviewerDecision(decision, reviewerOptions) {
 				errorMessage: `reviewer requires reasoning=low; received ${String(options?.reasoning)}`,
 			});
 		}
-		return decision();
+		return respond();
 	});
 }
 
@@ -42,7 +42,7 @@ test("SDK session: a completed turn is reviewed at low reasoning and verdict dis
 	h.faux.setResponses([
 		goalCall(),
 		expectModel("main", () => fauxAssistantMessage("Implemented the goal.")),
-		reviewerDecision(doneReview, reviewerOptions),
+		reviewerVerdict(verdict, reviewerOptions),
 	]);
 
 	await h.session.prompt("Arm the goal and implement it.");
@@ -61,7 +61,7 @@ test("SDK session: verdict injects unfinished work, runs another turn, then disa
 	h.faux.setResponses([
 		goalCall(),
 		expectModel("main", () => fauxAssistantMessage("Initial implementation.")),
-		reviewerDecision(() => continueReview(unfinishedWork), reviewerOptions),
+		reviewerVerdict(() => verdict(unfinishedWork), reviewerOptions),
 		expectModel("main", (context) => {
 			const injected = context.messages.find((message) =>
 				message.role === "user" &&
@@ -70,7 +70,7 @@ test("SDK session: verdict injects unfinished work, runs another turn, then disa
 			assert.ok(injected, "continuation reaches the next main-model request as a user message");
 			return fauxAssistantMessage("Added the regression test.");
 		}),
-		reviewerDecision(doneReview, reviewerOptions),
+		reviewerVerdict(verdict, reviewerOptions),
 	]);
 
 	await h.session.prompt("Arm the goal and implement it.");
