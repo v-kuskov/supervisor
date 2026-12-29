@@ -44,7 +44,7 @@ export default function supervisorExtension(pi: ExtensionAPI): void {
 		name: "goal",
 		label: "Set supervisor goal",
 		description:
-			"Arm the supervisor with a goal, constraints, and an observable definition of done. Replaces any existing goal.",
+			"Arm the supervisor with a goal, constraints, and an observable definition of done. Replaces any existing goal. If the goal fails, is infeasible, or is blocked, report that honestly within the constraints instead of using hacky workarounds or pursuing a solution at any cost.",
 		parameters: goalParameters,
 		async execute(_toolCallId, params: GoalParameters, _signal, _onUpdate, ctx) {
 			const goal: Goal = {

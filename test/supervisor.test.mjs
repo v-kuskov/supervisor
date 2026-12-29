@@ -16,6 +16,8 @@ import {
 test("registers the public interface and stays disarmed without a goal file", async (t) => {
 	const h = createHarness(t);
 	assert.deepEqual([...h.tools.keys()], ["goal"]);
+	assert.match(h.tools.get("goal").description, /fails|infeasible|blocked/i);
+	assert.match(h.tools.get("goal").description, /constraints/i);
 	assert.deepEqual([...h.commands.keys()], ["supervisor"]);
 
 	const result = await h.settle();
@@ -110,6 +112,32 @@ test("an empty verdict disarms without requesting another turn", async (t) => {
 	assert.equal(result, undefined);
 	assert.equal(h.goalExists(), false);
 	assert.equal(h.modelCalls.length, 1);
+});
+
+test("terminal failure instructions disarm without demanding workarounds", async (t) => {
+	const h = createHarness(t);
+	await h.setGoal();
+	h.queue(verdict());
+	const result = await h.settle({
+		context: {
+			contextEntries: [],
+			contextMessages: [],
+			llmMessages: [
+				{ role: "user", content: "Attempt the goal", timestamp: 1 },
+				assistant("The goal is infeasible under the stated constraints; I stopped rather than bypassing them."),
+			],
+			pendingMessages: [],
+			canContinue: false,
+		},
+	});
+	assert.equal(result, undefined);
+	assert.equal(h.goalExists(), false);
+	const { context } = h.modelCalls[0];
+	assert.match(context.systemPrompt, /terminal outcome/);
+	assert.match(context.systemPrompt, /failed|infeasible/);
+	assert.match(context.systemPrompt, /at any cost|hacky workarounds/);
+	assert.match(context.systemPrompt, /feasible substantive work/);
+	assert.match(context.tools[0].description, /terminal failure|infeasible/);
 });
 
 test("a verdict with unfinished work preserves entries, injects a user-role message, and requests a turn", async (t) => {

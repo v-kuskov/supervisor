@@ -27,19 +27,20 @@ const REVIEW_PROMPT = `You are an isolated supervisor reviewing one final assist
 Judge only whether that assistant message substantively satisfies the supplied goal, constraints, and definition of done.
 Do not inspect files, repository state, earlier conversation, or tool outputs. No repository tools are available.
 Do not nitpick wording or minor details. Call verdict with no arguments when only optional polish remains.
-Call verdict with unfinishedWork only when concrete substantive work is unfinished, and name that work in the string.`;
+Treat a final report that the attempt failed, is infeasible, or is blocked as a terminal outcome too: call verdict with no arguments. Do not demand hacky workarounds or a solution at any cost, especially when it would violate constraints.
+Call verdict with unfinishedWork only for concrete, feasible substantive work that remains, and name that work in the string.`;
 
 const REVIEW_TOOLS: Tool[] = [
 	{
 		name: "verdict",
-		description: "Call with no arguments when the goal is complete. Call with unfinishedWork to request one more assistant turn for concrete substantive work.",
+		description: "Call with no arguments when the goal is complete or the attempt has failed, is infeasible, or is blocked. Do not demand workarounds at any cost. Call with unfinishedWork only for concrete, feasible substantive work that remains.",
 		parameters: {
 			type: "object",
 			properties: {
 				unfinishedWork: {
 					type: "string",
 					minLength: 1,
-					description: "Omit when the goal is complete. Otherwise, specific unfinished work for the next assistant turn.",
+					description: "Omit when the goal is complete or the attempt is terminal because it failed, is infeasible, or is blocked. Otherwise, specific feasible unfinished work for the next assistant turn.",
 				},
 			},
 			required: [],
