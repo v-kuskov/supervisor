@@ -10,9 +10,18 @@ const ASSISTANT_TEXT_CODE_UNITS = 2_000;
 const TOOL_CALL_ID_CODE_UNITS = 128;
 const TOOL_NAME_CODE_UNITS = 128;
 const ARGUMENTS_CODE_UNITS = 1_000;
+const ARGUMENTS_ERROR_CODE_UNITS = 1_000;
+const ARGUMENTS_ERROR_TRUNCATION_MARKER = "[truncated]";
 const RESULT_CODE_UNITS = 2_000;
+const IMAGE_OMISSION_MARKER = "[image content omitted]";
 
-type TruncatedField = "text" | "toolCallId" | "toolName" | "arguments" | "result";
+type TruncatedField =
+	| "text"
+	| "toolCallId"
+	| "toolName"
+	| "arguments"
+	| "argumentsError"
+	| "result";
 
 type ReviewEvent =
 	| {
@@ -25,6 +34,7 @@ type ReviewEvent =
 			toolCallId: string;
 			toolName: string;
 			arguments: string | null;
+			argumentsError?: string;
 			outcome: "success" | "error" | "missing_result";
 			result: string | null;
 			pairing: "paired" | "unmatched_call" | "unmatched_result";
@@ -36,9 +46,9 @@ interface BoundedText {
 	truncated: boolean;
 }
 
-function boundText(value: string, limit: number): BoundedText {
+function boundText(value: string, limit: number, truncationMarker = ""): BoundedText {
 	if (value.length <= limit) return { text: value, truncated: false };
-	let end = limit;
+	let end = limit - truncationMarker.length;
 	if (end > 0) {
 		const last = value.charCodeAt(end - 1);
 		const next = value.charCodeAt(end);
@@ -46,7 +56,7 @@ function boundText(value: string, limit: number): BoundedText {
 			end -= 1;
 		}
 	}
-	return { text: value.slice(0, end), truncated: true };
+	return { text: value.slice(0, end) + truncationMarker, truncated: true };
 }
 
 function textBlocks(content: readonly { type: string }[]): string {
@@ -56,8 +66,17 @@ function textBlocks(content: readonly { type: string }[]): string {
 		.join("\n");
 }
 
-function resultText(message: ToolResultMessage): string {
-	return textBlocks(message.content);
+function resultText(message: ToolResultMessage): BoundedText {
+	const text = textBlocks(message.content);
+	if (!message.content.some((block) => block.type === "image")) {
+		return boundText(text, RESULT_CODE_UNITS);
+	}
+	const suffix = text ? `\n${IMAGE_OMISSION_MARKER}` : IMAGE_OMISSION_MARKER;
+	const bounded = boundText(text, RESULT_CODE_UNITS - suffix.length);
+	return {
+		text: `${bounded.text}${suffix}`,
+		truncated: bounded.truncated,
+	};
 }
 
 function assistantEvent(text: string): ReviewEvent | undefined {
@@ -74,15 +93,24 @@ function toolEvent(call: ToolCall): ReviewEvent {
 	const id = boundText(call.id, TOOL_CALL_ID_CODE_UNITS);
 	const name = boundText(call.name, TOOL_NAME_CODE_UNITS);
 	const args = boundText(JSON.stringify(call.arguments), ARGUMENTS_CODE_UNITS);
+	const argumentsError = typeof call.argumentsError === "string"
+		? boundText(
+			call.argumentsError,
+			ARGUMENTS_ERROR_CODE_UNITS,
+			ARGUMENTS_ERROR_TRUNCATION_MARKER,
+		)
+		: undefined;
 	const truncated: TruncatedField[] = [];
 	if (id.truncated) truncated.push("toolCallId");
 	if (name.truncated) truncated.push("toolName");
 	if (args.truncated) truncated.push("arguments");
+	if (argumentsError?.truncated) truncated.push("argumentsError");
 	return {
 		type: "tool",
 		toolCallId: id.text,
 		toolName: name.text,
 		arguments: args.text,
+		...(argumentsError ? { argumentsError: argumentsError.text } : {}),
 		outcome: "missing_result",
 		result: null,
 		pairing: "unmatched_call",
@@ -93,7 +121,7 @@ function toolEvent(call: ToolCall): ReviewEvent {
 function unmatchedResultEvent(message: ToolResultMessage): ReviewEvent {
 	const id = boundText(message.toolCallId, TOOL_CALL_ID_CODE_UNITS);
 	const name = boundText(message.toolName, TOOL_NAME_CODE_UNITS);
-	const result = boundText(resultText(message), RESULT_CODE_UNITS);
+	const result = resultText(message);
 	const truncated: TruncatedField[] = [];
 	if (id.truncated) truncated.push("toolCallId");
 	if (name.truncated) truncated.push("toolName");
@@ -112,7 +140,7 @@ function unmatchedResultEvent(message: ToolResultMessage): ReviewEvent {
 
 function attachResult(event: ReviewEvent, message: ToolResultMessage): void {
 	if (event.type !== "tool" || event.pairing !== "unmatched_call") return;
-	const result = boundText(resultText(message), RESULT_CODE_UNITS);
+	const result = resultText(message);
 	event.pairing = "paired";
 	event.outcome = message.isError ? "error" : "success";
 	event.result = result.text;

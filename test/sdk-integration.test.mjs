@@ -23,11 +23,19 @@ function reviewerVerdict(respond, reviewerOptions, reviewerContexts) {
 	return expectModel("reviewer", (context, options) => {
 		reviewerOptions.push(options);
 		reviewerContexts?.push(context);
-		assert.equal(
-			context.messages.at(-1)?.role,
-			"user",
-			"review request must end with a user decision instruction",
-		);
+		const userMessages = context.messages.filter((message) => message.role === "user");
+		assert.equal(userMessages.length, 1, "reviewer request has one user message");
+		assert.equal(context.messages.some((message, index) =>
+			message.role === "user" && context.messages[index - 1]?.role === "user"
+		), false, "reviewer request has no consecutive user messages");
+		const content = userMessages[0].content;
+		assert.equal(Array.isArray(content), true);
+		assert.equal(content.length, 3);
+		assert.equal(content.every((block) => block.type === "text"), true);
+		assert.match(content[0].text, /^Goal JSON:\n/);
+		assert.match(content[1].text, /^Bounded work evidence JSON:\n/);
+		assert.match(content[2].text, /Call the verdict tool exactly once\.$/);
+		assert.equal(content.at(-1), content[2], "decision is the final text block");
 		if (options?.reasoning !== "low") {
 			return fauxAssistantMessage([], {
 				stopReason: "error",
@@ -39,13 +47,16 @@ function reviewerVerdict(respond, reviewerOptions, reviewerContexts) {
 }
 
 function reviewEvidence(context) {
-	const message = context.messages.find((message) =>
-		message.role === "user" &&
-		typeof message.content === "string" &&
-		message.content.includes('"policy":"latest-fit-v1"')
-	);
-	assert.ok(message, "normalized reviewer transcript contains bounded evidence");
-	return JSON.parse(message.content);
+	const userMessages = context.messages.filter((message) => message.role === "user");
+	assert.equal(userMessages.length, 1);
+	const message = userMessages[0];
+	assert.equal(Array.isArray(message.content), true);
+	assert.equal(message.content.length, 3);
+	const evidenceBlock = message.content[1];
+	assert.equal(evidenceBlock.type, "text");
+	const prefix = "Bounded work evidence JSON:\n";
+	assert.equal(evidenceBlock.text.startsWith(prefix), true);
+	return JSON.parse(evidenceBlock.text.slice(prefix.length));
 }
 
 test("SDK interactive session: a completed turn is reviewed at low reasoning and done disarms", async (t) => {
