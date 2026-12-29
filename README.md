@@ -1,6 +1,6 @@
 # supervisor
 
-A Pi extension that arms a persisted goal and asks an isolated reviewer model whether the final assistant message substantively completes it or reports a terminal failure. The reviewer can disarm the goal or request one more assistant turn with concrete feasible unfinished work.
+A Pi extension for interactive main sessions that arms a persisted goal and asks an isolated reviewer model whether the final assistant message completes it, reports terminal failure, or needs concrete feasible work. The reviewer can disarm the goal or request another assistant turn with instructions. Supervisor is not registered in print, JSON, RPC, or other non-interactive sessions, including the installed subagent runner's default print/no-UI sessions.
 
 ## Install
 
@@ -34,7 +34,9 @@ Review calls use public `ctx.modelRegistry.streamSimple(...).result()` with `rea
 
 ## Arm and disarm
 
-The model-callable `goal` tool accepts:
+Supervisor registers its interface only from `session_start` when `ctx.mode === "tui"` and `ctx.hasUI` is true. Settlement review and tool/command execution use the same gate. Thus child sessions do not inherit the `goal` tool or review an already-armed goal; conditional registration also prevents a child runner from reactivating an inactive tool.
+
+The interactive model-callable `goal` tool accepts:
 
 - `goal`: the substantive outcome.
 - `constraints`: restrictions on the work; may be an empty string.
@@ -71,22 +73,19 @@ On `agent_before_settle` with outcome `completed`, supervisor loads the goal and
 2. Text from the last assistant message.
 3. A final user instruction to review that answer and call exactly one decision tool. Ending with a user message keeps the request valid for providers that reject assistant-final prompts.
 
-It does not inspect the repository, files, session manager, earlier conversation, thinking blocks, or tool outputs. The reviewer receives exactly one plain JSON-schema tool and no repository tools:
+It does not inspect the repository, files, session manager, earlier conversation, thinking blocks, or tool outputs. The reviewer receives exactly one plain JSON-schema tool and no repository tools. It must call `verdict` exactly once with one of three results:
 
-- `verdict` with no arguments (`{}`). Supervisor deletes the goal and does not request a continuation. This is used both when the goal is substantively complete and when the final message reports a terminal failure, infeasibility, or hard blocker.
-- `verdict` with one nonempty `unfinishedWork` string (`{"unfinishedWork":"Add the missing test"}`). Supervisor keeps the goal, appends a visible `custom_message` of type `supervisor`, and returns `continue: true`. Pi converts that custom message to a user-role LLM message.
+- `{"result":"done"}`: the goal is substantively complete or only optional polish remains. Supervisor deletes the goal and does not request a continuation.
+- `{"result":"failed"}`: the final message reports failure, infeasibility, or a hard blocker. This is also terminal; supervisor deletes the goal and does not demand workarounds.
+- `{"result":"need_work","instructions":"Add the missing regression test"}`: concrete feasible work or verification remains. Supervisor keeps the goal, appends a visible `custom_message` of type `supervisor` containing `instructions`, and returns `continue: true`. Pi converts that custom message to a user-role LLM message.
 
-Pi tool arguments must be JSON objects, so the continuation string is carried by the optional `unfinishedWork` field rather than as a literal root-string argument.
+`instructions` is required and nonempty only for `need_work`; it must say what is wrong, missing, or unproven and what the next turn must do. It is invalid for `done` and `failed`. Empty verdicts, unknown results, extra fields, blank instructions, and other malformed decisions leave the goal armed and do not auto-continue. Unresolved models, invalid configuration, provider errors, and aborts do the same. Supervisor never returns `continue: false`; natural Pi continuation is not suppressed.
 
-Blank or malformed decisions, unresolved models, invalid configuration, provider errors, and aborts leave the goal armed and do not auto-continue. Supervisor never returns `continue: false`; natural Pi continuation is not suppressed.
+The reviewer is instructed to avoid wording and minor-detail nitpicks and repeated audits, summaries, or restatements when no concrete feasible work remains. It must not demand hacky workarounds or a solution at any cost, especially when this would violate the constraints.
 
-The reviewer is instructed to avoid wording and minor-detail nitpicks, call `verdict` with no arguments when only optional polish remains, and treat a final report of failure, infeasibility, or a hard blocker as terminal rather than demanding a solution. Feasible but incomplete work can still continue. It must not demand hacky workarounds or a solution at any cost, especially when this would violate the constraints. `unfinishedWork` is reserved for concrete, feasible substantive work.
+## Continuation behavior
 
-## Continuation limit
-
-The cap is an in-memory count of at most **3 valid supervisor-requested continuations per armed goal**. After three valid `verdict` continuations, the next completed settle deletes the valid goal, notifies the user, and performs no review or continuation. This bounds automatic loops without adding a persisted state machine.
-
-The count resets after a successful new `goal` call, `/supervisor off` or `clear`, `session_start`, and a successful empty-`verdict` disarm. Because it is intentionally in memory, reloading or starting a session also resets it.
+Each valid `need_work` verdict requests another turn and keeps the goal armed. `done`, `failed`, or `/supervisor off`/`clear` ends supervisor involvement.
 
 ## Development
 
@@ -99,4 +98,4 @@ npm run test:loader
 npm run check
 ```
 
-The Node built-in tests drive the registered tool, command, and settle handler. They use real goal files under `.scratch` and fake only the public extension/model boundaries. SDK integration tests additionally run real Pi sessions with an in-memory faux provider, exercising goal-tool execution, settlement review, continuation, and disarm without network or credentials. The loader smoke check loads the actual TypeScript entry point through Pi's public `discoverAndLoadExtensions` with an isolated `.scratch` agent directory.
+The Node built-in tests drive the registered tool, command, and settle handler. They use real goal files under `.scratch` and fake only the public extension/model boundaries. SDK integration tests additionally run real Pi sessions with an in-memory faux provider, exercising interactive goal-tool execution, settlement review, continuation, disarm, and a subagent-like default print/no-UI binding without network or credentials. The loader smoke check loads the actual TypeScript entry point through Pi's public `discoverAndLoadExtensions` with an isolated `.scratch` agent directory and verifies that registration is deferred to interactive `session_start`.

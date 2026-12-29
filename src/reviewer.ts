@@ -17,7 +17,9 @@ interface ModelReference {
 }
 
 export type ReviewOutcome =
-	| { status: "verdict"; unfinishedWork?: string }
+	| { status: "done" }
+	| { status: "failed" }
+	| { status: "need_work"; instructions: string }
 	| { status: "skipped"; warning: string }
 	| { status: "invalid"; reason: string }
 	| { status: "error"; reason: string }
@@ -26,24 +28,31 @@ export type ReviewOutcome =
 const REVIEW_PROMPT = `You are an isolated supervisor reviewing one final assistant message against one persisted goal.
 Judge only whether that assistant message substantively satisfies the supplied goal, constraints, and definition of done.
 Do not inspect files, repository state, earlier conversation, or tool outputs. No repository tools are available.
-Do not nitpick wording or minor details. Call verdict with no arguments when only optional polish remains.
-Treat a final report that the attempt failed, is infeasible, or is blocked as a terminal outcome too: call verdict with no arguments. Do not demand hacky workarounds or a solution at any cost, especially when it would violate constraints.
-Call verdict with unfinishedWork only for concrete, feasible substantive work that remains, and name that work in the string.`;
+Do not nitpick wording or minor details. Call verdict exactly once with one of these results:
+- {"result":"done"} when the goal is substantively complete or only optional polish remains.
+- {"result":"failed"} when the final message reports that the attempt failed, is infeasible, or is blocked. Treat this as terminal; do not demand hacky workarounds or a solution at any cost, especially when it would violate constraints.
+- {"result":"need_work","instructions":"..."} only when concrete, feasible substantive work or verification remains. The instructions must name what is wrong, missing, or unproven and what the next assistant turn must do.
+Do not request repeated audits, summaries, or restatements when no concrete feasible work remains.`;
 
 const REVIEW_TOOLS: Tool[] = [
 	{
 		name: "verdict",
-		description: "Call with no arguments when the goal is complete or the attempt has failed, is infeasible, or is blocked. Do not demand workarounds at any cost. Call with unfinishedWork only for concrete, feasible substantive work that remains.",
+		description: "Return done when the goal is complete, failed when the attempt is terminally infeasible or blocked, or need_work with specific instructions for concrete feasible work or verification that remains. Never demand workarounds at any cost.",
 		parameters: {
 			type: "object",
 			properties: {
-				unfinishedWork: {
+				result: {
+					type: "string",
+					enum: ["done", "failed", "need_work"],
+					description: "Terminal completion, terminal failure, or concrete feasible work that remains.",
+				},
+				instructions: {
 					type: "string",
 					minLength: 1,
-					description: "Omit when the goal is complete or the attempt is terminal because it failed, is infeasible, or is blocked. Otherwise, specific feasible unfinished work for the next assistant turn.",
+					description: "Required only for need_work: what is wrong, missing, or unproven and what the next assistant turn must do. Omit for done and failed.",
 				},
 			},
-			required: [],
+			required: ["result"],
 			additionalProperties: false,
 		},
 	},
@@ -111,21 +120,35 @@ function parseVerdict(message: AssistantMessage): ReviewOutcome {
 	if (call.argumentsError || !isRecord(call.arguments)) {
 		return { status: "invalid", reason: "the reviewer tool arguments are malformed" };
 	}
-	const keys = Object.keys(call.arguments);
-	if (keys.length === 0) return { status: "verdict" };
-	const unfinishedWork = call.arguments.unfinishedWork;
-	if (
-		keys.length !== 1 ||
-		keys[0] !== "unfinishedWork" ||
-		typeof unfinishedWork !== "string" ||
-		unfinishedWork.trim().length === 0
-	) {
+	const result = call.arguments.result;
+	if (result !== "done" && result !== "failed" && result !== "need_work") {
 		return {
 			status: "invalid",
-			reason: "verdict accepts no arguments or one nonempty unfinishedWork string",
+			reason: "verdict result must be done, failed, or need_work",
 		};
 	}
-	return { status: "verdict", unfinishedWork: unfinishedWork.trim() };
+	const keys = Object.keys(call.arguments);
+	if (result === "need_work") {
+		const instructions = call.arguments.instructions;
+		if (
+			keys.length !== 2 ||
+			typeof instructions !== "string" ||
+			instructions.trim().length === 0
+		) {
+			return {
+				status: "invalid",
+				reason: "need_work requires exactly one nonempty instructions string",
+			};
+		}
+		return { status: "need_work", instructions: instructions.trim() };
+	}
+	if (keys.length !== 1) {
+		return {
+			status: "invalid",
+			reason: "done and failed accept only the result field",
+		};
+	}
+	return { status: result };
 }
 
 export async function reviewGoal(

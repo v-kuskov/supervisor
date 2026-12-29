@@ -79,34 +79,21 @@ for (const action of ["off", "clear"]) {
 	});
 }
 
-test("failed off leaves the continuation cap intact", async (t) => {
+test("failed off leaves the goal file untouched", async (t) => {
 	const h = createHarness(t);
 	await h.setGoal();
-	h.queue(verdict("one"), verdict("two"));
-	await h.settle();
-	await h.settle();
-
 	rmSync(h.goalPath);
 	mkdirSync(h.goalPath);
 	await h.command("off");
 	assert.equal(h.notifications.at(-1).type, "warning");
 	assert.match(h.notifications.at(-1).message, /could not disarm/);
-
-	rmSync(h.goalPath, { recursive: true });
-	h.armDirect();
-	h.queue(verdict("three"), verdict("four"));
-	const third = await h.settle();
-	assert.equal(third.continue, true);
-	const capped = await h.settle();
-	assert.equal(capped, undefined);
-	assert.equal(h.modelCalls.length, 3);
-	assert.equal(h.goalExists(), false);
+	assert.equal(h.goalExists(), true);
 });
 
-test("an empty verdict disarms without requesting another turn", async (t) => {
+test("done disarms without requesting another turn", async (t) => {
 	const h = createHarness(t);
 	await h.setGoal();
-	h.queue(verdict());
+	h.queue(verdict("done"));
 
 	const result = await h.settle();
 	assert.equal(result, undefined);
@@ -114,10 +101,10 @@ test("an empty verdict disarms without requesting another turn", async (t) => {
 	assert.equal(h.modelCalls.length, 1);
 });
 
-test("terminal failure instructions disarm without demanding workarounds", async (t) => {
+test("failed disarms without demanding workarounds", async (t) => {
 	const h = createHarness(t);
 	await h.setGoal();
-	h.queue(verdict());
+	h.queue(verdict("failed"));
 	const result = await h.settle({
 		context: {
 			contextEntries: [],
@@ -133,17 +120,17 @@ test("terminal failure instructions disarm without demanding workarounds", async
 	assert.equal(result, undefined);
 	assert.equal(h.goalExists(), false);
 	const { context } = h.modelCalls[0];
-	assert.match(context.systemPrompt, /terminal outcome/);
+	assert.match(context.systemPrompt, /Treat this as terminal/);
 	assert.match(context.systemPrompt, /failed|infeasible/);
 	assert.match(context.systemPrompt, /at any cost|hacky workarounds/);
 	assert.match(context.systemPrompt, /feasible substantive work/);
 	assert.match(context.tools[0].description, /terminal failure|infeasible/);
 });
 
-test("a verdict with unfinished work preserves entries, injects a user-role message, and requests a turn", async (t) => {
+test("need_work preserves entries, injects instructions, and requests a turn", async (t) => {
 	const h = createHarness(t);
 	await h.setGoal();
-	h.queue(verdict("  Add the missing regression test  "));
+	h.queue(verdict("need_work", "  Add the missing regression test  "));
 	const existing = { type: "custom", customType: "existing", data: { value: 1 } };
 
 	const result = await h.settle({ entries: [existing] });
@@ -175,11 +162,16 @@ test("a verdict with unfinished work preserves entries, injects a user-role mess
 	]);
 });
 
-test("blank verdict work and malformed reviewer output leave the goal armed", async (t) => {
+test("malformed verdicts leave the goal armed", async (t) => {
 	for (const [name, review] of [
-		["blank verdict work", verdict("   ")],
+		["empty verdict", reviewCall("verdict", {})],
+		["blank instructions", verdict("need_work", "   ")],
+		["missing instructions", verdict("need_work")],
+		["instructions on done", verdict("done", "Polish the wording")],
+		["instructions on failed", verdict("failed", "Try a workaround")],
+		["unknown result", verdict("continue", "Keep going")],
+		["extra arguments", reviewCall("verdict", { result: "done", reason: "finished" })],
 		["prose instead of a tool", assistant("Looks finished")],
-		["verdict with extra arguments", reviewCall("verdict", { reason: "finished" })],
 		["unknown tool", reviewCall("inspect", {})],
 	]) {
 		await t.test(name, async (t) => {
@@ -219,7 +211,7 @@ test("an aborted review leaves the goal armed and does not continue", async (t) 
 	await h.setGoal();
 	h.queue(() => {
 		controller.abort();
-		return verdict("Finish the remaining work");
+		return verdict("need_work", "Finish the remaining work");
 	});
 
 	const result = await h.settle();
@@ -325,7 +317,7 @@ test("an unresolved configured model warns without a review or continuation", as
 test("model settings split at the first slash", async (t) => {
 	const h = createHarness(t);
 	await h.setGoal();
-	h.queue(verdict());
+	h.queue(verdict("done"));
 	await h.settle();
 	assert.deepEqual(h.findCalls, [
 		{ provider: "routerai", modelId: "mistralai/mistral-5-nano" },
@@ -336,7 +328,7 @@ test("model settings split at the first slash", async (t) => {
 test("review contains only the goal and final assistant text with one verdict tool", async (t) => {
 	const h = createHarness(t);
 	await h.setGoal();
-	h.queue(verdict());
+	h.queue(verdict("done"));
 	const finalAssistant = assistant("Final answer", [
 		{ type: "thinking", thinking: "private reasoning marker" },
 		{
@@ -408,9 +400,14 @@ test("review contains only the goal and final assistant text with one verdict to
 	assert.deepEqual(context.tools.map((tool) => tool.name), ["verdict"]);
 	assert.equal(context.tools[0].parameters.type, "object");
 	assert.equal(context.tools[0].parameters.additionalProperties, false);
-	assert.deepEqual(context.tools[0].parameters.required, []);
-	assert.equal(context.tools[0].parameters.properties.unfinishedWork.type, "string");
-	assert.equal(context.tools[0].parameters.properties.unfinishedWork.minLength, 1);
+	assert.deepEqual(context.tools[0].parameters.required, ["result"]);
+	assert.deepEqual(context.tools[0].parameters.properties.result.enum, [
+		"done",
+		"failed",
+		"need_work",
+	]);
+	assert.equal(context.tools[0].parameters.properties.instructions.type, "string");
+	assert.equal(context.tools[0].parameters.properties.instructions.minLength, 1);
 	const serialized = JSON.stringify(context);
 	for (const marker of [
 		"earlier system marker",
@@ -436,92 +433,53 @@ test("review contains only the goal and final assistant text with one verdict to
 	assert.match(context.systemPrompt, /Do not nitpick wording/);
 });
 
-test("three valid continuations are allowed; the next settle disarms without review", async (t) => {
+test("need_work keeps requesting turns while work remains", async (t) => {
 	const h = createHarness(t);
 	await h.setGoal();
-	h.queue(verdict("one"), verdict("two"), verdict("three"));
+	h.queue(...Array.from({ length: 5 }, (_, index) =>
+		verdict("need_work", `Complete step ${index + 1}`)
+	));
 
-	for (let index = 0; index < 3; index += 1) {
+	for (let index = 0; index < 5; index += 1) {
 		const result = await h.settle();
 		assert.equal(result.continue, true);
+		assert.equal(result.entries[0].content, `Complete step ${index + 1}`);
 		assert.equal(h.goalExists(), true);
 	}
-	assert.equal(h.modelCalls.length, 3);
+	assert.equal(h.modelCalls.length, 5);
+});
 
-	const capped = await h.settle();
-	assert.equal(capped, undefined);
-	assert.equal(h.modelCalls.length, 3, "cap path does not call the reviewer");
+for (const [mode, hasUI] of [["print", false], ["json", true], ["rpc", true], ["tui", false]]) {
+	test(`non-interactive ${mode} (hasUI=${hasUI}) exposes no supervisor interface or review`, async (t) => {
+		const h = createHarness(t, { mode, hasUI });
+		assert.equal(h.tools.has("goal"), false);
+		assert.equal(h.commands.has("supervisor"), false);
+		h.armDirect();
+
+		const result = await h.settle();
+		assert.equal(result, undefined);
+		assert.equal(h.goalExists(), true);
+		assert.equal(h.modelCalls.length, 0);
+		assert.equal(h.notifications.length, 0);
+	});
+}
+
+test("a stale interactive registration cannot arm, disarm, or review after rebinding", async (t) => {
+	const h = createHarness(t);
+	h.ctx.mode = "rpc";
+	h.ctx.hasUI = true;
+
+	const armed = await h.setGoal();
+	assert.equal(armed.isError, true);
 	assert.equal(h.goalExists(), false);
-	assert.match(h.notifications.at(-1).message, /limit of 3/);
-	assert.match(h.notifications.at(-1).message, /disarmed/);
-});
 
-test("a successful new goal and session start reset the continuation cap", async (t) => {
-	for (const reset of ["new goal", "session start"]) {
-		await t.test(reset, async (t) => {
-			const h = createHarness(t);
-			await h.setGoal();
-			h.queue(
-				verdict("one"),
-				verdict("two"),
-				verdict("three"),
-				verdict("four"),
-				verdict("five"),
-			);
-			await h.settle();
-			await h.settle();
-			if (reset === "new goal") {
-				await h.setGoal({ ...GOAL, goal: "Replacement goal" });
-			} else {
-				h.sessionStart();
-			}
+	h.armDirect();
+	const result = await h.settle();
+	assert.equal(result, undefined);
+	assert.equal(h.goalExists(), true);
+	assert.equal(h.modelCalls.length, 0);
 
-			for (let index = 0; index < 3; index += 1) {
-				const result = await h.settle();
-				assert.equal(result.continue, true);
-			}
-			assert.equal(h.modelCalls.length, 5);
-			assert.equal(h.goalExists(), true);
-			const capped = await h.settle();
-			assert.equal(capped, undefined);
-			assert.equal(h.modelCalls.length, 5);
-			assert.equal(h.goalExists(), false);
-		});
-	}
-});
-
-test("off and an empty verdict reset the cap even if a goal file is later restored externally", async (t) => {
-	for (const reset of ["off", "verdict"]) {
-		await t.test(reset, async (t) => {
-			const h = createHarness(t);
-			await h.setGoal();
-			h.queue(
-				verdict("one"),
-				verdict("two"),
-				...(reset === "verdict" ? [verdict()] : []),
-				verdict("three"),
-				verdict("four"),
-				verdict("five"),
-			);
-			await h.settle();
-			await h.settle();
-			if (reset === "off") {
-				await h.command("off");
-			} else {
-				const result = await h.settle();
-				assert.equal(result, undefined);
-			}
-			assert.equal(h.goalExists(), false);
-			h.armDirect();
-
-			for (let index = 0; index < 3; index += 1) {
-				const result = await h.settle();
-				assert.equal(result.continue, true);
-			}
-			assert.equal(h.goalExists(), true);
-			const capped = await h.settle();
-			assert.equal(capped, undefined);
-			assert.equal(h.goalExists(), false);
-		});
-	}
+	await h.command("off");
+	assert.equal(h.goalExists(), true);
+	assert.equal(h.notifications.length, 0);
 });

@@ -3,8 +3,6 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { deleteGoal, readGoal, writeGoal, type Goal } from "./goal.ts";
 import { reviewGoal } from "./reviewer.ts";
 
-const MAX_CONTINUATIONS = 3;
-
 const goalParameters = Type.Object(
 	{
 		goal: Type.String({ minLength: 1, description: "The substantive outcome to achieve." }),
@@ -29,6 +27,10 @@ function warn(ctx: ExtensionContext, message: string): void {
 	ctx.ui.notify(`Supervisor: ${message}`, "warning");
 }
 
+function isInteractive(ctx: ExtensionContext): boolean {
+	return ctx.mode === "tui" && ctx.hasUI;
+}
+
 function toolText(text: string, isError = false) {
 	return {
 		content: [{ type: "text" as const, text }],
@@ -38,95 +40,94 @@ function toolText(text: string, isError = false) {
 }
 
 export default function supervisorExtension(pi: ExtensionAPI): void {
-	let continuations = 0;
+	let interactive = false;
 
-	pi.registerTool({
-		name: "goal",
-		label: "Set supervisor goal",
-		description:
-			"Arm the supervisor with a goal, constraints, and an observable definition of done. Replaces any existing goal. If the goal fails, is infeasible, or is blocked, report that honestly within the constraints instead of using hacky workarounds or pursuing a solution at any cost.",
-		parameters: goalParameters,
-		async execute(_toolCallId, params: GoalParameters, _signal, _onUpdate, ctx) {
-			const goal: Goal = {
-				version: 1,
-				goal: params.goal.trim(),
-				constraints: params.constraints.trim(),
-				definitionOfDone: params.definitionOfDone.trim(),
-			};
-			if (!goal.goal || !goal.definitionOfDone) {
-				return toolText("Goal and definition of done must not be blank.", true);
-			}
-			try {
-				await writeGoal(ctx.cwd, goal);
-				continuations = 0;
-				return toolText("Supervisor goal armed.");
-			} catch (error) {
-				return toolText(`Could not save supervisor goal: ${errorText(error)}`, true);
-			}
-		},
-	});
+	function registerInteractiveInterface(): void {
+		if (interactive) return;
+		interactive = true;
 
-	pi.registerCommand("supervisor", {
-		description: "Show supervisor status, or disarm it with off or clear.",
-		handler: async (args, ctx) => {
-			const action = args.trim();
-			if (action === "off" || action === "clear") {
+		pi.registerTool({
+			name: "goal",
+			label: "Set supervisor goal",
+			description:
+				"Arm the supervisor with a goal, constraints, and an observable definition of done. Replaces any existing goal. If the goal fails, is infeasible, or is blocked, report that honestly within the constraints instead of using hacky workarounds or pursuing a solution at any cost.",
+			parameters: goalParameters,
+			async execute(_toolCallId, params: GoalParameters, _signal, _onUpdate, ctx) {
+				if (!isInteractive(ctx)) {
+					return toolText("Supervisor goals are available only in interactive sessions.", true);
+				}
+				const goal: Goal = {
+					version: 1,
+					goal: params.goal.trim(),
+					constraints: params.constraints.trim(),
+					definitionOfDone: params.definitionOfDone.trim(),
+				};
+				if (!goal.goal || !goal.definitionOfDone) {
+					return toolText("Goal and definition of done must not be blank.", true);
+				}
 				try {
-					const deleted = await deleteGoal(ctx.cwd);
-					continuations = 0;
+					await writeGoal(ctx.cwd, goal);
+					return toolText("Supervisor goal armed.");
+				} catch (error) {
+					return toolText(`Could not save supervisor goal: ${errorText(error)}`, true);
+				}
+			},
+		});
+
+		pi.registerCommand("supervisor", {
+			description: "Show supervisor status, or disarm it with off or clear.",
+			handler: async (args, ctx) => {
+				if (!isInteractive(ctx)) return;
+				const action = args.trim();
+				if (action === "off" || action === "clear") {
+					try {
+						const deleted = await deleteGoal(ctx.cwd);
+						ctx.ui.notify(
+							deleted ? "Supervisor disarmed." : "Supervisor is already disarmed.",
+							"info",
+						);
+					} catch (error) {
+						warn(ctx, `could not disarm the goal: ${errorText(error)}`);
+					}
+					return;
+				}
+				if (action) {
+					warn(ctx, "usage: /supervisor, /supervisor off, or /supervisor clear");
+					return;
+				}
+
+				const current = await readGoal(ctx.cwd);
+				if (current.status === "missing") {
+					ctx.ui.notify("Supervisor is disarmed.", "info");
+				} else if (current.status === "invalid") {
+					warn(ctx, `goal is malformed and was left untouched: ${current.reason}`);
+				} else {
 					ctx.ui.notify(
-						deleted ? "Supervisor disarmed." : "Supervisor is already disarmed.",
+						`Supervisor is armed.\nGoal: ${current.goal.goal}\nConstraints: ${current.goal.constraints || "(none)"}\nDefinition of done: ${current.goal.definitionOfDone}`,
 						"info",
 					);
-				} catch (error) {
-					warn(ctx, `could not disarm the goal: ${errorText(error)}`);
 				}
-				return;
-			}
-			if (action) {
-				warn(ctx, "usage: /supervisor, /supervisor off, or /supervisor clear");
-				return;
-			}
+			},
+		});
+	}
 
-			const current = await readGoal(ctx.cwd);
-			if (current.status === "missing") {
-				ctx.ui.notify("Supervisor is disarmed.", "info");
-			} else if (current.status === "invalid") {
-				warn(ctx, `goal is malformed and was left untouched: ${current.reason}`);
-			} else {
-				ctx.ui.notify(
-					`Supervisor is armed.\nGoal: ${current.goal.goal}\nConstraints: ${current.goal.constraints || "(none)"}\nDefinition of done: ${current.goal.definitionOfDone}`,
-					"info",
-				);
-			}
-		},
-	});
-
-	pi.on("session_start", () => {
-		continuations = 0;
+	pi.on("session_start", (_event, ctx) => {
+		if (isInteractive(ctx)) registerInteractiveInterface();
 	});
 
 	pi.on("agent_before_settle", async (event, ctx) => {
-		if (event.outcome !== "completed" || ctx.signal?.aborted) return undefined;
+		if (
+			!isInteractive(ctx) ||
+			event.outcome !== "completed" ||
+			ctx.signal?.aborted
+		) {
+			return undefined;
+		}
 
 		const current = await readGoal(ctx.cwd);
 		if (current.status === "missing") return undefined;
 		if (current.status === "invalid") {
 			warn(ctx, `goal is malformed and was left untouched: ${current.reason}`);
-			return undefined;
-		}
-
-		if (continuations >= MAX_CONTINUATIONS) {
-			try {
-				await deleteGoal(ctx.cwd);
-				continuations = 0;
-				ctx.ui.notify(
-					`Supervisor reached the limit of ${MAX_CONTINUATIONS} automatic continuations. The goal was disarmed; handle any remaining work manually.`,
-					"warning",
-				);
-			} catch (error) {
-				warn(ctx, `continuation cap reached but the goal could not be disarmed: ${errorText(error)}`);
-			}
 			return undefined;
 		}
 
@@ -147,30 +148,27 @@ export default function supervisorExtension(pi: ExtensionAPI): void {
 			case "skipped":
 				warn(ctx, review.warning);
 				return undefined;
-			case "verdict": {
-				if (review.unfinishedWork === undefined) {
-					try {
-						await deleteGoal(ctx.cwd);
-						continuations = 0;
-					} catch (error) {
-						warn(ctx, `review passed but the goal could not be disarmed: ${errorText(error)}`);
-					}
-					return undefined;
+			case "done":
+			case "failed":
+				try {
+					await deleteGoal(ctx.cwd);
+				} catch (error) {
+					warn(ctx, `review finished but the goal could not be disarmed: ${errorText(error)}`);
 				}
-				continuations += 1;
+				return undefined;
+			case "need_work":
 				return {
 					entries: [
 						...event.entries,
 						{
 							type: "custom_message" as const,
 							customType: "supervisor",
-							content: review.unfinishedWork,
+							content: review.instructions,
 							display: true,
 						},
 					],
 					continue: true,
 				};
-			}
 			case "invalid":
 				warn(ctx, `review output was invalid; goal remains armed: ${review.reason}`);
 				return undefined;

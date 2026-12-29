@@ -17,11 +17,11 @@ try {
 	assert.deepEqual(result.errors, []);
 	assert.equal(result.extensions.length, 1);
 	const extension = result.extensions[0];
-	assert.deepEqual([...extension.tools.keys()], ["goal"]);
-	assert.deepEqual([...extension.commands.keys()], ["supervisor"]);
+	assert.deepEqual([...extension.tools.keys()], []);
+	assert.deepEqual([...extension.commands.keys()], []);
 	assert.ok(extension.handlers.get("agent_before_settle")?.length === 1);
 	assert.ok(extension.handlers.get("session_start")?.length === 1);
-	console.log("Pi loader smoke passed: goal tool, /supervisor, and lifecycle handlers registered.");
+	console.log("Pi loader smoke passed: interactive registration is deferred to session_start.");
 } finally {
 	rmSync(scratch, { recursive: true, force: true });
 }

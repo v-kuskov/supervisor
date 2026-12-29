@@ -16,7 +16,7 @@ const root = fileURLToPath(new URL("../", import.meta.url));
 const scratch = join(root, ".scratch");
 mkdirSync(scratch, { recursive: true });
 
-export async function createSdkHarness(t) {
+export async function createSdkHarness(t, options = {}) {
 	const cwd = mkdtempSync(join(scratch, "supervisor-sdk-"));
 	const agentDir = join(cwd, "agent");
 	mkdirSync(agentDir, { recursive: true });
@@ -77,16 +77,20 @@ export async function createSdkHarness(t) {
 	}));
 	const notifications = [];
 	const extensionErrors = [];
-	await session.bindExtensions({
-		uiContext: {
-			notify(message, type = "info") {
-				notifications.push({ message, type });
-			},
-		},
+	const bindings = {
 		onError(error) {
 			extensionErrors.push(error);
 		},
-	});
+	};
+	if (options.interactive !== false) {
+		bindings.mode = options.mode ?? "tui";
+		bindings.uiContext = {
+			notify(message, type = "info") {
+				notifications.push({ message, type });
+			},
+		};
+	}
+	await session.bindExtensions(bindings);
 
 	return {
 		cwd,

@@ -55,11 +55,11 @@ export function reviewError(message = "provider failed") {
 	return { ...assistant("", [], "error"), errorMessage: message };
 }
 
-export function verdict(unfinishedWork) {
-	return reviewCall(
-		"verdict",
-		unfinishedWork === undefined ? {} : { unfinishedWork },
-	);
+export function verdict(result, instructions) {
+	return reviewCall("verdict", {
+		result,
+		...(instructions === undefined ? {} : { instructions }),
+	});
 }
 
 export function createHarness(t, options = {}) {
@@ -98,6 +98,8 @@ export function createHarness(t, options = {}) {
 
 	const ctx = {
 		cwd,
+		mode: options.mode ?? "tui",
+		hasUI: options.hasUI ?? true,
 		signal: options.signal,
 		ui: {
 			notify(message, type = "info") {
@@ -129,6 +131,13 @@ export function createHarness(t, options = {}) {
 			},
 		},
 	};
+
+	function sessionStart() {
+		const handler = handlers.get("session_start")?.[0];
+		assert.ok(handler, "session_start handler is registered");
+		return handler({ type: "session_start", reason: "reload" }, ctx);
+	}
+	if (options.autoStart !== false) sessionStart();
 
 	function settleEvent(overrides = {}) {
 		return {
@@ -194,10 +203,6 @@ export function createHarness(t, options = {}) {
 			assert.ok(handler, "agent_before_settle handler is registered");
 			return handler(settleEvent(overrides), ctx);
 		},
-		sessionStart() {
-			const handler = handlers.get("session_start")?.[0];
-			assert.ok(handler, "session_start handler is registered");
-			return handler({ type: "session_start", reason: "reload" }, ctx);
-		},
+		sessionStart,
 	};
 }
