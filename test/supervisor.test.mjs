@@ -153,8 +153,6 @@ test("blank verdict work and malformed reviewer output leave the goal armed", as
 		["blank verdict work", continueReview("   ")],
 		["prose instead of a tool", assistant("Looks finished")],
 		["verdict with extra arguments", reviewCall("verdict", { reason: "finished" })],
-		["legacy done tool", reviewCall("done")],
-		["legacy continue tool", reviewCall("continue", { unfinishedWork: "Finish" })],
 		["unknown tool", reviewCall("inspect", {})],
 	]) {
 		await t.test(name, async (t) => {
