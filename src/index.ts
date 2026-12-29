@@ -75,9 +75,9 @@ export default function supervisorExtension(pi: ExtensionAPI): void {
 		handler: async (args, ctx) => {
 			const action = args.trim();
 			if (action === "off" || action === "clear") {
-				continuations = 0;
 				try {
 					const deleted = await deleteGoal(ctx.cwd);
+					continuations = 0;
 					ctx.ui.notify(
 						deleted ? "Supervisor disarmed." : "Supervisor is already disarmed.",
 						"info",

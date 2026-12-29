@@ -69,8 +69,8 @@ export function createHarness(t, options = {}) {
 	const notifications = [];
 	const modelCalls = [];
 	const findCalls = [];
-	const reviews = [...(options.reviews ?? [])];
-	let settings = options.settings === undefined
+	const reviews = [];
+	const settings = options.settings === undefined
 		? { supervisor: MODEL_SETTING }
 		: options.settings;
 
@@ -169,9 +169,6 @@ export function createHarness(t, options = {}) {
 		},
 		queue(...responses) {
 			reviews.push(...responses);
-		},
-		setSettings(value) {
-			settings = value;
 		},
 		async setGoal(params = GOAL) {
 			const tool = tools.get("goal");

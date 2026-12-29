@@ -1,7 +1,9 @@
 import type {
+	Api,
 	AssistantMessage,
 	Context,
 	Message,
+	Model,
 	TextContent,
 	Tool,
 	ToolCall,
@@ -77,14 +79,31 @@ export function lastAssistant(messages: readonly Message[]): AssistantMessage | 
 	return messages.findLast((message): message is AssistantMessage => message.role === "assistant");
 }
 
-function textOnlyAssistant(message: AssistantMessage): AssistantMessage {
+function textOnlyAssistant(message: AssistantMessage, model: Model<Api>): AssistantMessage {
 	const text = message.content
 		.filter((block): block is TextContent => block.type === "text")
 		.map((block) => block.text)
 		.join("\n");
 	return {
-		...message,
+		role: "assistant",
 		content: text ? [{ type: "text", text }] : [],
+		api: model.api,
+		provider: model.provider,
+		model: model.id,
+		usage: emptyUsage(),
+		stopReason: "stop",
+		timestamp: Date.now(),
+	};
+}
+
+function emptyUsage(): AssistantMessage["usage"] {
+	return {
+		input: 0,
+		output: 0,
+		cacheRead: 0,
+		cacheWrite: 0,
+		totalTokens: 0,
+		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
 	};
 }
 
@@ -153,7 +172,7 @@ export async function reviewGoal(
 		};
 		const context: Context = {
 			systemPrompt: REVIEW_PROMPT,
-			messages: [goalMessage, textOnlyAssistant(assistant), decisionMessage],
+			messages: [goalMessage, textOnlyAssistant(assistant, model), decisionMessage],
 			tools: REVIEW_TOOLS,
 		};
 		// Pi defaults omitted reasoning to off, which RouterAI rejects for the

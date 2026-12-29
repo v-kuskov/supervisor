@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { dirname } from "node:path";
 import { convertToLlm } from "@earendil-works/pi-coding-agent";
 import {
@@ -41,10 +41,20 @@ test("goal tool persists the versioned shape atomically and status reports it", 
 	});
 	assert.deepEqual(readdirSync(dirname(h.goalPath)), ["goal.json"]);
 
+	const replacement = await h.setGoal({
+		goal: "Ship the replacement",
+		constraints: "Keep it small",
+		definitionOfDone: "Replacement behavior passes",
+	});
+	assert.notEqual(replacement.isError, true);
+	assert.equal(h.readGoal().goal, "Ship the replacement");
+	assert.deepEqual(readdirSync(dirname(h.goalPath)), ["goal.json"]);
+
 	await h.command();
 	assert.equal(h.notifications.at(-1).type, "info");
 	assert.match(h.notifications.at(-1).message, /Supervisor is armed/);
-	assert.match(h.notifications.at(-1).message, /Ship the feature/);
+	assert.match(h.notifications.at(-1).message, /Ship the replacement/);
+	assert.match(h.notifications.at(-1).message, /Replacement behavior passes/);
 });
 
 test("goal tool rejects blank required fields without arming", async (t) => {
@@ -66,6 +76,30 @@ for (const action of ["off", "clear"]) {
 		assert.equal(h.modelCalls.length, 0);
 	});
 }
+
+test("failed off leaves the continuation cap intact", async (t) => {
+	const h = createHarness(t);
+	await h.setGoal();
+	h.queue(continueReview("one"), continueReview("two"));
+	await h.settle();
+	await h.settle();
+
+	rmSync(h.goalPath);
+	mkdirSync(h.goalPath);
+	await h.command("off");
+	assert.equal(h.notifications.at(-1).type, "warning");
+	assert.match(h.notifications.at(-1).message, /could not disarm/);
+
+	rmSync(h.goalPath, { recursive: true });
+	h.armDirect();
+	h.queue(continueReview("three"), continueReview("four"));
+	const third = await h.settle();
+	assert.equal(third.continue, true);
+	const capped = await h.settle();
+	assert.equal(capped, undefined);
+	assert.equal(h.modelCalls.length, 3);
+	assert.equal(h.goalExists(), false);
+});
 
 test("done disarms without requesting another turn", async (t) => {
 	const h = createHarness(t);
@@ -216,6 +250,19 @@ test("missing or malformed model configuration warns and leaves the goal armed",
 	}
 });
 
+test("a settings failure warns without a review or continuation", async (t) => {
+	const h = createHarness(t, { settingsError: new Error("settings unavailable") });
+	await h.setGoal();
+	const result = await h.settle();
+	assert.equal(result, undefined);
+	assert.equal(h.goalExists(), true);
+	assert.equal(h.findCalls.length, 0);
+	assert.equal(h.modelCalls.length, 0);
+	assert.equal(h.notifications.at(-1).type, "warning");
+	assert.match(h.notifications.at(-1).message, /could not read settings/);
+	assert.match(h.notifications.at(-1).message, /settings unavailable/);
+});
+
 test("an unresolved configured model warns without a review or continuation", async (t) => {
 	const h = createHarness(t, { modelFound: false });
 	await h.setGoal();
@@ -250,6 +297,15 @@ test("review contains only the goal and final assistant text with exactly two to
 			arguments: { path: "private-file-marker" },
 		},
 	]);
+	Object.assign(finalAssistant, {
+		api: "google-generative-ai",
+		provider: "private-provider",
+		model: "private-model",
+		responseId: "private-response-marker",
+		providerThinkingLevel: "private-thinking-marker",
+		diagnostics: [{ type: "private", message: "private-diagnostic-marker" }],
+	});
+	finalAssistant.content[0].textSignature = "private-signature-marker";
 	const messages = [
 		{ role: "system", content: "earlier system marker", timestamp: 0 },
 		{ role: "user", content: "earlier user marker", timestamp: 1 },
@@ -282,6 +338,19 @@ test("review contains only the goal and final assistant text with exactly two to
 	assert.deepEqual(JSON.parse(context.messages[0].content), GOAL);
 	assert.equal(context.messages[1].role, "assistant");
 	assert.deepEqual(context.messages[1].content, [{ type: "text", text: "Final answer" }]);
+	assert.equal(context.messages[1].api, "openai-completions");
+	assert.equal(context.messages[1].provider, "routerai");
+	assert.equal(context.messages[1].model, "mistralai/mistral-5-nano");
+	assert.deepEqual(Object.keys(context.messages[1]).sort(), [
+		"api",
+		"content",
+		"model",
+		"provider",
+		"role",
+		"stopReason",
+		"timestamp",
+		"usage",
+	]);
 	assert.equal(context.messages[2].role, "user");
 	assert.equal(
 		context.messages[2].content,
@@ -299,6 +368,12 @@ test("review contains only the goal and final assistant text with exactly two to
 		"latest user marker",
 		"private reasoning marker",
 		"private-file-marker",
+		"private-response-marker",
+		"private-thinking-marker",
+		"private-diagnostic-marker",
+		"private-signature-marker",
+		"private-provider",
+		"private-model",
 	]) {
 		assert.equal(serialized.includes(marker), false, marker);
 	}
