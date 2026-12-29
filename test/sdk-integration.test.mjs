@@ -1,19 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
-import { GOAL } from "./helpers.mjs";
+import { GOAL, continueReview, doneReview } from "./helpers.mjs";
 import { createSdkHarness } from "./sdk-helpers.mjs";
 
 function goalCall() {
 	return fauxAssistantMessage(
 		fauxToolCall("goal", GOAL, { id: "goal-call" }),
-		{ stopReason: "toolUse" },
-	);
-}
-
-function reviewCall(name, args = {}) {
-	return fauxAssistantMessage(
-		fauxToolCall(name, args, { id: `review-${name}` }),
 		{ stopReason: "toolUse" },
 	);
 }
@@ -43,13 +36,13 @@ function reviewerDecision(decision, reviewerOptions) {
 	});
 }
 
-test("SDK session: a completed turn is reviewed at low reasoning and done disarms", async (t) => {
+test("SDK session: a completed turn is reviewed at low reasoning and verdict disarms", async (t) => {
 	const h = await createSdkHarness(t);
 	const reviewerOptions = [];
 	h.faux.setResponses([
 		goalCall(),
 		expectModel("main", () => fauxAssistantMessage("Implemented the goal.")),
-		reviewerDecision(() => reviewCall("done"), reviewerOptions),
+		reviewerDecision(doneReview, reviewerOptions),
 	]);
 
 	await h.session.prompt("Arm the goal and implement it.");
@@ -61,17 +54,14 @@ test("SDK session: a completed turn is reviewed at low reasoning and done disarm
 	assert.deepEqual(h.extensionErrors, []);
 });
 
-test("SDK session: continue injects unfinished work, runs another turn, then done disarms", async (t) => {
+test("SDK session: verdict injects unfinished work, runs another turn, then disarms", async (t) => {
 	const h = await createSdkHarness(t);
 	const reviewerOptions = [];
 	const unfinishedWork = "Add the missing regression test";
 	h.faux.setResponses([
 		goalCall(),
 		expectModel("main", () => fauxAssistantMessage("Initial implementation.")),
-		reviewerDecision(
-			() => reviewCall("continue", { unfinishedWork }),
-			reviewerOptions,
-		),
+		reviewerDecision(() => continueReview(unfinishedWork), reviewerOptions),
 		expectModel("main", (context) => {
 			const injected = context.messages.find((message) =>
 				message.role === "user" &&
@@ -80,7 +70,7 @@ test("SDK session: continue injects unfinished work, runs another turn, then don
 			assert.ok(injected, "continuation reaches the next main-model request as a user message");
 			return fauxAssistantMessage("Added the regression test.");
 		}),
-		reviewerDecision(() => reviewCall("done"), reviewerOptions),
+		reviewerDecision(doneReview, reviewerOptions),
 	]);
 
 	await h.session.prompt("Arm the goal and implement it.");

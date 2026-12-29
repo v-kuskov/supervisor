@@ -27,32 +27,23 @@ export type ReviewOutcome =
 const REVIEW_PROMPT = `You are an isolated supervisor reviewing one final assistant message against one persisted goal.
 Judge only whether that assistant message substantively satisfies the supplied goal, constraints, and definition of done.
 Do not inspect files, repository state, earlier conversation, or tool outputs. No repository tools are available.
-Do not nitpick wording or minor details. Call done when only optional polish remains.
-Call continue only when concrete substantive work is unfinished, and name that work in unfinishedWork.`;
+Do not nitpick wording or minor details. Call verdict with no arguments when only optional polish remains.
+Call verdict with unfinishedWork only when concrete substantive work is unfinished, and name that work in the string.`;
 
 const REVIEW_TOOLS: Tool[] = [
 	{
-		name: "done",
-		description: "The final assistant message substantively satisfies the goal; disarm the supervisor.",
-		parameters: {
-			type: "object",
-			properties: {},
-			additionalProperties: false,
-		},
-	},
-	{
-		name: "continue",
-		description: "Concrete substantive work remains; request one more assistant turn.",
+		name: "verdict",
+		description: "Call with no arguments when the goal is complete. Call with unfinishedWork to request one more assistant turn for concrete substantive work.",
 		parameters: {
 			type: "object",
 			properties: {
 				unfinishedWork: {
 					type: "string",
 					minLength: 1,
-					description: "Specific unfinished work for the next assistant turn.",
+					description: "Omit when the goal is complete. Otherwise, specific unfinished work for the next assistant turn.",
 				},
 			},
-			required: ["unfinishedWork"],
+			required: [],
 			additionalProperties: false,
 		},
 	},
@@ -111,35 +102,30 @@ function emptyUsage(): AssistantMessage["usage"] {
 function parseDecision(message: AssistantMessage): ReviewOutcome {
 	const calls = message.content.filter((block): block is ToolCall => block.type === "toolCall");
 	if (calls.length !== 1) {
-		return { status: "invalid", reason: "expected exactly one done or continue tool call" };
+		return { status: "invalid", reason: "expected exactly one verdict tool call" };
 	}
 	const call = calls[0]!;
+	if (call.name !== "verdict") {
+		return { status: "invalid", reason: `unknown reviewer tool ${call.name}` };
+	}
 	if (call.argumentsError || !isRecord(call.arguments)) {
 		return { status: "invalid", reason: "the reviewer tool arguments are malformed" };
 	}
-
-	if (call.name === "done") {
-		return Object.keys(call.arguments).length === 0
-			? { status: "done" }
-			: { status: "invalid", reason: "done does not accept arguments" };
+	const keys = Object.keys(call.arguments);
+	if (keys.length === 0) return { status: "done" };
+	const unfinishedWork = call.arguments.unfinishedWork;
+	if (
+		keys.length !== 1 ||
+		keys[0] !== "unfinishedWork" ||
+		typeof unfinishedWork !== "string" ||
+		unfinishedWork.trim().length === 0
+	) {
+		return {
+			status: "invalid",
+			reason: "verdict accepts no arguments or one nonempty unfinishedWork string",
+		};
 	}
-	if (call.name === "continue") {
-		const keys = Object.keys(call.arguments);
-		const unfinishedWork = call.arguments.unfinishedWork;
-		if (
-			keys.length !== 1 ||
-			keys[0] !== "unfinishedWork" ||
-			typeof unfinishedWork !== "string" ||
-			unfinishedWork.trim().length === 0
-		) {
-			return {
-				status: "invalid",
-				reason: "continue requires one nonempty unfinishedWork string",
-			};
-		}
-		return { status: "continue", content: unfinishedWork.trim() };
-	}
-	return { status: "invalid", reason: `unknown reviewer tool ${call.name}` };
+	return { status: "continue", content: unfinishedWork.trim() };
 }
 
 export async function reviewGoal(

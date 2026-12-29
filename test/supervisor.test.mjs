@@ -9,6 +9,7 @@ import {
 	assistant,
 	continueReview,
 	createHarness,
+	doneReview,
 	reviewCall,
 	reviewError,
 } from "./helpers.mjs";
@@ -101,10 +102,10 @@ test("failed off leaves the continuation cap intact", async (t) => {
 	assert.equal(h.goalExists(), false);
 });
 
-test("done disarms without requesting another turn", async (t) => {
+test("an empty verdict disarms without requesting another turn", async (t) => {
 	const h = createHarness(t);
 	await h.setGoal();
-	h.queue(reviewCall("done"));
+	h.queue(doneReview());
 
 	const result = await h.settle();
 	assert.equal(result, undefined);
@@ -112,7 +113,7 @@ test("done disarms without requesting another turn", async (t) => {
 	assert.equal(h.modelCalls.length, 1);
 });
 
-test("valid continue preserves entries, injects a user-role message, and requests a turn", async (t) => {
+test("a verdict with unfinished work preserves entries, injects a user-role message, and requests a turn", async (t) => {
 	const h = createHarness(t);
 	await h.setGoal();
 	h.queue(continueReview("  Add the missing regression test  "));
@@ -147,11 +148,13 @@ test("valid continue preserves entries, injects a user-role message, and request
 	]);
 });
 
-test("blank continue and malformed reviewer output leave the goal armed", async (t) => {
+test("blank verdict work and malformed reviewer output leave the goal armed", async (t) => {
 	for (const [name, review] of [
-		["blank continue", continueReview("   ")],
+		["blank verdict work", continueReview("   ")],
 		["prose instead of a tool", assistant("Looks finished")],
-		["done with arguments", reviewCall("done", { reason: "finished" })],
+		["verdict with extra arguments", reviewCall("verdict", { reason: "finished" })],
+		["legacy done tool", reviewCall("done")],
+		["legacy continue tool", reviewCall("continue", { unfinishedWork: "Finish" })],
 		["unknown tool", reviewCall("inspect", {})],
 	]) {
 		await t.test(name, async (t) => {
@@ -297,7 +300,7 @@ test("an unresolved configured model warns without a review or continuation", as
 test("model settings split at the first slash", async (t) => {
 	const h = createHarness(t);
 	await h.setGoal();
-	h.queue(reviewCall("done"));
+	h.queue(doneReview());
 	await h.settle();
 	assert.deepEqual(h.findCalls, [
 		{ provider: "routerai", modelId: "mistralai/mistral-5-nano" },
@@ -305,10 +308,10 @@ test("model settings split at the first slash", async (t) => {
 	assert.equal(MODEL_SETTING, "routerai/mistralai/mistral-5-nano");
 });
 
-test("review contains only the goal and final assistant text with exactly two tools", async (t) => {
+test("review contains only the goal and final assistant text with one verdict tool", async (t) => {
 	const h = createHarness(t);
 	await h.setGoal();
-	h.queue(reviewCall("done"));
+	h.queue(doneReview());
 	const finalAssistant = assistant("Final answer", [
 		{ type: "thinking", thinking: "private reasoning marker" },
 		{
@@ -377,9 +380,12 @@ test("review contains only the goal and final assistant text with exactly two to
 		context.messages[2].content,
 		"Review the assistant message above against the supplied goal. Call exactly one decision tool.",
 	);
-	assert.deepEqual(context.tools.map((tool) => tool.name), ["done", "continue"]);
-	assert.ok(context.tools.every((tool) => tool.parameters.type === "object"));
-	assert.deepEqual(context.tools[1].parameters.required, ["unfinishedWork"]);
+	assert.deepEqual(context.tools.map((tool) => tool.name), ["verdict"]);
+	assert.equal(context.tools[0].parameters.type, "object");
+	assert.equal(context.tools[0].parameters.additionalProperties, false);
+	assert.deepEqual(context.tools[0].parameters.required, []);
+	assert.equal(context.tools[0].parameters.properties.unfinishedWork.type, "string");
+	assert.equal(context.tools[0].parameters.properties.unfinishedWork.minLength, 1);
 	const serialized = JSON.stringify(context);
 	for (const marker of [
 		"earlier system marker",
@@ -459,15 +465,15 @@ test("a successful new goal and session start reset the continuation cap", async
 	}
 });
 
-test("off and done reset the cap even if a goal file is later restored externally", async (t) => {
-	for (const reset of ["off", "done"]) {
+test("off and an empty verdict reset the cap even if a goal file is later restored externally", async (t) => {
+	for (const reset of ["off", "verdict"]) {
 		await t.test(reset, async (t) => {
 			const h = createHarness(t);
 			await h.setGoal();
 			h.queue(
 				continueReview("one"),
 				continueReview("two"),
-				...(reset === "done" ? [reviewCall("done")] : []),
+				...(reset === "verdict" ? [doneReview()] : []),
 				continueReview("three"),
 				continueReview("four"),
 				continueReview("five"),

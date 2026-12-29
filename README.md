@@ -69,20 +69,22 @@ On `agent_before_settle` with outcome `completed`, supervisor loads the goal and
 2. Text from the last assistant message.
 3. A final user instruction to review that answer and call exactly one decision tool. Ending with a user message keeps the request valid for providers that reject assistant-final prompts.
 
-It does not inspect the repository, files, session manager, earlier conversation, thinking blocks, or tool outputs. The reviewer receives exactly two plain JSON-schema tools and no repository tools:
+It does not inspect the repository, files, session manager, earlier conversation, thinking blocks, or tool outputs. The reviewer receives exactly one plain JSON-schema tool and no repository tools:
 
-- `done` with no arguments. Supervisor deletes the goal and does not request a continuation.
-- `continue` with one nonempty `unfinishedWork` string. Supervisor keeps the goal, appends a visible `custom_message` of type `supervisor`, and returns `continue: true`. Pi converts that custom message to a user-role LLM message.
+- `verdict` with no arguments (`{}`). Supervisor deletes the goal and does not request a continuation.
+- `verdict` with one nonempty `unfinishedWork` string (`{"unfinishedWork":"Add the missing test"}`). Supervisor keeps the goal, appends a visible `custom_message` of type `supervisor`, and returns `continue: true`. Pi converts that custom message to a user-role LLM message.
+
+Pi tool arguments must be JSON objects, so the continuation string is carried by the optional `unfinishedWork` field rather than as a literal root-string argument.
 
 Blank or malformed decisions, unresolved models, invalid configuration, provider errors, and aborts leave the goal armed and do not auto-continue. Supervisor never returns `continue: false`; natural Pi continuation is not suppressed.
 
-The reviewer is instructed to judge substantive completion only, avoid wording and minor-detail nitpicks, call `done` when only optional polish remains, and call `continue` only for concrete unfinished work.
+The reviewer is instructed to judge substantive completion only, avoid wording and minor-detail nitpicks, call `verdict` with no arguments when only optional polish remains, and supply `unfinishedWork` only for concrete unfinished work.
 
 ## Continuation limit
 
-The cap is an in-memory count of at most **3 valid supervisor-requested continuations per armed goal**. After three valid `continue` results, the next completed settle deletes the valid goal, notifies the user, and performs no review or continuation. This bounds automatic loops without adding a persisted state machine.
+The cap is an in-memory count of at most **3 valid supervisor-requested continuations per armed goal**. After three valid `verdict` continuations, the next completed settle deletes the valid goal, notifies the user, and performs no review or continuation. This bounds automatic loops without adding a persisted state machine.
 
-The count resets after a successful new `goal` call, `/supervisor off` or `clear`, `session_start`, and a successful `done` disarm. Because it is intentionally in memory, reloading or starting a session also resets it.
+The count resets after a successful new `goal` call, `/supervisor off` or `clear`, `session_start`, and a successful empty-`verdict` disarm. Because it is intentionally in memory, reloading or starting a session also resets it.
 
 ## Development
 
