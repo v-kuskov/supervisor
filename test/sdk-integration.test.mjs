@@ -19,14 +19,23 @@ function expectModel(modelId, respond) {
 	};
 }
 
-function reviewerVerdict(respond, reviewerOptions) {
+function reviewerVerdict(respond, reviewerOptions, reviewerContexts) {
 	return expectModel("reviewer", (context, options) => {
 		reviewerOptions.push(options);
-		assert.equal(
-			context.messages.at(-1)?.role,
-			"user",
-			"review request must end with a user decision instruction",
-		);
+		reviewerContexts?.push(context);
+		const userMessages = context.messages.filter((message) => message.role === "user");
+		assert.equal(userMessages.length, 1, "reviewer request has one user message");
+		assert.equal(context.messages.some((message, index) =>
+			message.role === "user" && context.messages[index - 1]?.role === "user"
+		), false, "reviewer request has no consecutive user messages");
+		const content = userMessages[0].content;
+		assert.equal(Array.isArray(content), true);
+		assert.equal(content.length, 3);
+		assert.equal(content.every((block) => block.type === "text"), true);
+		assert.match(content[0].text, /^Goal: /);
+		assert.match(content[1].text, /^Work evidence: /);
+		assert.match(content[2].text, /Call the verdict tool exactly once\.$/);
+		assert.equal(content.at(-1), content[2], "decision is the final text block");
 		if (options?.reasoning !== "low") {
 			return fauxAssistantMessage([], {
 				stopReason: "error",
@@ -37,19 +46,44 @@ function reviewerVerdict(respond, reviewerOptions) {
 	});
 }
 
+function reviewEvidence(context) {
+	const userMessages = context.messages.filter((message) => message.role === "user");
+	assert.equal(userMessages.length, 1);
+	const message = userMessages[0];
+	assert.equal(Array.isArray(message.content), true);
+	assert.equal(message.content.length, 3);
+	const evidenceBlock = message.content[1];
+	assert.equal(evidenceBlock.type, "text");
+	assert.equal(evidenceBlock.text.startsWith("Work evidence: "), true);
+	return evidenceBlock.text;
+}
+
 test("SDK interactive session: a completed turn is reviewed at low reasoning and done disarms", async (t) => {
 	const h = await createSdkHarness(t);
 	const reviewerOptions = [];
+	const reviewerContexts = [];
 	h.faux.setResponses([
 		goalCall(),
 		expectModel("main", () => fauxAssistantMessage("Implemented the goal.")),
-		reviewerVerdict(() => verdict("done"), reviewerOptions),
+		reviewerVerdict(() => verdict("done"), reviewerOptions, reviewerContexts),
 	]);
 
 	await h.session.prompt("Arm the goal and implement it.");
 	await h.session.waitForIdle();
 
 	assert.deepEqual(reviewerOptions.map((options) => options?.reasoning), ["low"]);
+	assert.equal(reviewerContexts.length, 1);
+	const evidence = reviewEvidence(reviewerContexts[0]);
+	const events = evidence.split("\n\n");
+	const goalEvent = `goal ${JSON.stringify(GOAL)}`;
+	assert.deepEqual(events, [
+		"Work evidence: 2 events, 0 omitted",
+		goalEvent,
+		"Implemented the goal.",
+	]);
+	assert.equal(evidence.includes('Assistant: "Implemented the goal."'), false);
+	assert.equal(evidence.includes('"Implemented the goal."'), false);
+	assert.equal(evidence.includes("Supervisor goal armed."), false);
 	assert.equal(h.goalExists(), false);
 	assert.equal(h.faux.getPendingResponseCount(), 0);
 	assert.deepEqual(h.extensionErrors, []);
@@ -84,11 +118,12 @@ test("SDK interactive session: failed disarms without another main turn", async 
 test("SDK interactive session: need_work injects instructions, runs another turn, then done disarms", async (t) => {
 	const h = await createSdkHarness(t);
 	const reviewerOptions = [];
+	const reviewerContexts = [];
 	const instructions = "Add the missing regression test";
 	h.faux.setResponses([
 		goalCall(),
 		expectModel("main", () => fauxAssistantMessage("Initial implementation.")),
-		reviewerVerdict(() => verdict("need_work", instructions), reviewerOptions),
+		reviewerVerdict(() => verdict("need_work", instructions), reviewerOptions, reviewerContexts),
 		expectModel("main", (context) => {
 			const injected = context.messages.find((message) =>
 				message.role === "user" &&
@@ -97,13 +132,30 @@ test("SDK interactive session: need_work injects instructions, runs another turn
 			assert.ok(injected, "continuation reaches the next main-model request as a user message");
 			return fauxAssistantMessage("Added the regression test.");
 		}),
-		reviewerVerdict(() => verdict("done"), reviewerOptions),
+		reviewerVerdict(() => verdict("done"), reviewerOptions, reviewerContexts),
 	]);
 
 	await h.session.prompt("Arm the goal and implement it.");
 	await h.session.waitForIdle();
 
 	assert.deepEqual(reviewerOptions.map((options) => options?.reasoning), ["low", "low"]);
+	assert.equal(reviewerContexts.length, 2);
+	const firstEvidence = reviewEvidence(reviewerContexts[0]);
+	const secondEvidence = reviewEvidence(reviewerContexts[1]);
+	const firstEvents = firstEvidence.split("\n\n");
+	const secondEvents = secondEvidence.split("\n\n");
+	const goalEvent = `goal ${JSON.stringify(GOAL)}`;
+	assert.deepEqual(firstEvents, [
+		"Work evidence: 2 events, 0 omitted",
+		goalEvent,
+		"Initial implementation.",
+	]);
+	assert.deepEqual(secondEvents, [
+		"Work evidence: 3 events, 0 omitted",
+		goalEvent,
+		"Initial implementation.",
+		"Added the regression test.",
+	]);
 	assert.equal(h.goalExists(), false);
 	assert.equal(h.faux.getPendingResponseCount(), 0);
 	assert.ok(h.session.messages.some((message) =>

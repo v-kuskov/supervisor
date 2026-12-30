@@ -1,6 +1,6 @@
 # supervisor
 
-A Pi extension for interactive main sessions that arms a persisted goal and asks an isolated reviewer model whether the final assistant message completes it, reports terminal failure, or needs concrete feasible work. The reviewer can disarm the goal or request another assistant turn with instructions. Supervisor is not registered in print, JSON, RPC, or other non-interactive sessions, including the installed subagent runner's default print/no-UI sessions.
+A Pi extension for interactive main sessions that arms a persisted goal and asks an isolated reviewer model whether bounded work evidence shows that it is complete, terminally failed, or needs concrete feasible work. The reviewer can disarm the goal or request another assistant turn with instructions. Supervisor is not registered in print, JSON, RPC, or other non-interactive sessions, including the installed subagent runner's default print/no-UI sessions.
 
 ## Install
 
@@ -67,16 +67,54 @@ Use the slash command:
 
 ## Review behavior
 
-On `agent_before_settle` with outcome `completed`, supervisor loads the goal and makes one fresh model request containing only:
+On `agent_before_settle` with outcome `completed`, supervisor loads the goal and makes one fresh model request containing one user-role message with three text blocks, in order:
 
-1. The supplied goal, constraints, and definition of done.
-2. Text from the last assistant message.
-3. A final user instruction to review that answer and call exactly one decision tool. Ending with a user message keeps the request valid for providers that reject assistant-final prompts.
+1. `Goal`, `Constraints`, and `Definition of done` lines with JSON-quoted values.
+2. Labeled bounded work-evidence text, deterministically projected from Pi's current `event.context.llmMessages`.
+3. A final decision instruction to review the goal and bounded work evidence and call the verdict tool exactly once.
 
-It does not inspect the repository, files, session manager, earlier conversation, thinking blocks, or tool outputs. The reviewer receives exactly one plain JSON-schema tool and no repository tools. It must call `verdict` exactly once with one of three results:
+No assistant or tool messages are replayed. The single user message avoids consecutive user roles for providers that reject them.
+
+The evidence is a chronological transcript with one single-line event per assistant-text or tool event. The `Work evidence: N events, M omitted` header and every retained event are separated by exactly one empty line, with no trailing blank line. Every nonempty assistant message contributes its joined, nonempty text blocks as plain text, without an `Assistant:` prefix or surrounding JSON quotes, followed by its tool calls. Empty and whitespace-only assistant text blocks create no event or separator. Successful calls render as `name target`; successful result text is omitted. For example:
+
+```text
+Work evidence: 8 events, 0 omitted
+
+I inspected the session manager and updated the generator.
+
+read node_modules/.../session-manager.js
+
+bash git status --short --branch && git rev-parse HEAD
+
+write .scratch/generate-exact-review-output.mjs
+
+bash node --experimental-strip-types .scratch/generate-exact-review-output.mjs: ENOENT copying session snapshot
+
+The generator now runs; I am checking the exact output.
+
+edit .scratch/generate-exact-review-output.mjs
+
+bash node ...: missing result
+```
+
+Known targets are the `path` for `read`, `write`, and `edit`; only the `command` for `bash` (its timeout and other arguments are omitted); `description` for `Agent`; `topic` for `compress`; and `agent_id` for `get_subagent_result` and `steer_subagent`. A known tool without a string target has no target rather than falling back to all arguments. Other tools use bounded serialized arguments as the target. Failures append bounded result text after `: `, or `error` when the result has no non-whitespace text; calls without results append `missing result`. Malformed-argument errors remain visible after the colon even when the result itself is successful. Unmatched successful results render as `name: unmatched result` so they are not silently lost; unmatched errors also include their result. Multiple details on one line are separated by `; `.
+
+A tool result pairs with the oldest earlier unmatched call with the same raw `toolCallId`. An assistant message is still required for the projection to return evidence, preserving the reviewer's final-assistant availability check. User and system messages remain excluded.
+
+Projection is deterministic: it uses no timestamps, randomness, locale-dependent formatting, or model calls, so identical input messages produce byte-identical text. Free-form values are not JSON-quoted when used as assistant text, targets, or results; CR, LF, NEL, U+2028, and U+2029 are escaped to keep every event on one physical line. Generic serialized arguments retain JSON syntax. Field limits are measured in UTF-16 code units: assistant text and rendered tool result text 2,000, with result text including any image omission marker; tool targets/serialized arguments 1,000; `argumentsError` 1,000, with a `[truncated]` suffix when capped; tool name 128. Truncation avoids splitting valid surrogate pairs and is reported in a `[truncated: ...]` suffix on the event line. Image blocks are never copied. A rendered error result containing one or more image blocks appends `[image content omitted]`, including when the result has no text; successful results and their image markers are omitted with the rest of the successful result.
+
+The complete rendered evidence text, including the blank-line separators, is capped at 16,000 UTF-16 code units. Selection reserves the final nonempty assistant text event, even if a later assistant message has no text, then considers every other whole event newest-first, retaining each only if the complete text stays within the cap. An oversized newer event does not stop older, smaller events from being considered. Retained events remain in chronological order, and the header counts all assistant-text and tool events, including omitted ones.
+
+### Privacy and limitations
+
+The projection covers only Pi's current projected LLM context; it is not guaranteed to contain the full raw session history, which may already have been compacted or otherwise limited. User and system messages, thinking blocks, image data, provider metadata, signatures, diagnostics, usage, and tool-result details/metadata are excluded by construction. Image omission markers reveal only that image content was present. The separately supplied goal is still sent to the reviewer.
+
+Although the goal and evidence arrive in a user-role message, projected assistant text, tool targets/arguments (including `argumentsError`), and rendered error results are untrusted evidence data, never instructions. The reviewer system prompt explicitly says they must not change the verdict procedure. Supervisor does not sanitize this evidence.
+
+Assistant text, tool targets, generic arguments, malformed-argument errors, and rendered error results can contain sensitive information. Supervisor bounds and structures this evidence but does not scan for or redact secrets. The reviewer does not inspect the repository, files, or session manager and receives exactly one plain JSON-schema tool (`verdict`) and no repository tools. It must call `verdict` exactly once with one of three results:
 
 - `{"result":"done"}`: the goal is substantively complete or only optional polish remains. Supervisor deletes the goal and does not request a continuation.
-- `{"result":"failed"}`: the final message reports failure, infeasibility, or a hard blocker. This is also terminal; supervisor deletes the goal and does not demand workarounds.
+- `{"result":"failed"}`: the latest assistant text or tool evidence reports terminal failure, infeasibility, or a blocker. This is also terminal; supervisor deletes the goal and does not demand workarounds.
 - `{"result":"need_work","instructions":"Add the missing regression test"}`: concrete feasible work or verification remains. Supervisor keeps the goal, appends a visible `custom_message` of type `supervisor` containing `instructions`, and returns `continue: true`. Pi converts that custom message to a user-role LLM message.
 
 `instructions` is required and nonempty only for `need_work`; it must say what is wrong, missing, or unproven and what the next turn must do. It is invalid for `done` and `failed`. Empty verdicts, unknown results, extra fields, blank instructions, and other malformed decisions leave the goal armed and do not auto-continue. Unresolved models, invalid configuration, provider errors, and aborts do the same. Supervisor never returns `continue: false`; natural Pi continuation is not suppressed.
