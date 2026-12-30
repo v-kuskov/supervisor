@@ -8,7 +8,15 @@ import type {
 } from "@earendil-works/pi-ai";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { Goal } from "./goal.ts";
-import { projectReviewEvidence } from "./review-context.ts";
+import { projectReviewEvidence, quoteReviewText } from "./review-context.ts";
+
+function goalText(goal: Goal): string {
+	return [
+		`Goal: ${quoteReviewText(goal.goal)}`,
+		`Constraints: ${quoteReviewText(goal.constraints)}`,
+		`Definition of done: ${quoteReviewText(goal.definitionOfDone)}`,
+	].join("\n");
+}
 
 interface ModelReference {
 	provider: string;
@@ -150,15 +158,8 @@ export async function reviewGoal(
 			};
 		}
 		const content: TextContent[] = [
-			{
-				type: "text",
-				text: `Goal JSON:\n${JSON.stringify({
-					goal: goal.goal,
-					constraints: goal.constraints,
-					definitionOfDone: goal.definitionOfDone,
-				})}`,
-			},
-			{ type: "text", text: `Bounded work evidence JSON:\n${evidence}` },
+			{ type: "text", text: goalText(goal) },
+			{ type: "text", text: evidence },
 			{
 				type: "text",
 				text: "Review the goal and bounded work evidence above. Call the verdict tool exactly once.",

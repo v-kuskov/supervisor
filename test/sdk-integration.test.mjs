@@ -32,8 +32,8 @@ function reviewerVerdict(respond, reviewerOptions, reviewerContexts) {
 		assert.equal(Array.isArray(content), true);
 		assert.equal(content.length, 3);
 		assert.equal(content.every((block) => block.type === "text"), true);
-		assert.match(content[0].text, /^Goal JSON:\n/);
-		assert.match(content[1].text, /^Bounded work evidence JSON:\n/);
+		assert.match(content[0].text, /^Goal: /);
+		assert.match(content[1].text, /^Work evidence: /);
 		assert.match(content[2].text, /Call the verdict tool exactly once\.$/);
 		assert.equal(content.at(-1), content[2], "decision is the final text block");
 		if (options?.reasoning !== "low") {
@@ -54,9 +54,8 @@ function reviewEvidence(context) {
 	assert.equal(message.content.length, 3);
 	const evidenceBlock = message.content[1];
 	assert.equal(evidenceBlock.type, "text");
-	const prefix = "Bounded work evidence JSON:\n";
-	assert.equal(evidenceBlock.text.startsWith(prefix), true);
-	return JSON.parse(evidenceBlock.text.slice(prefix.length));
+	assert.equal(evidenceBlock.text.startsWith("Work evidence: "), true);
+	return evidenceBlock.text;
 }
 
 test("SDK interactive session: a completed turn is reviewed at low reasoning and done disarms", async (t) => {
@@ -75,16 +74,15 @@ test("SDK interactive session: a completed turn is reviewed at low reasoning and
 	assert.deepEqual(reviewerOptions.map((options) => options?.reasoning), ["low"]);
 	assert.equal(reviewerContexts.length, 1);
 	const evidence = reviewEvidence(reviewerContexts[0]);
-	const goalEvent = evidence.events.find((event) => event.type === "tool" && event.toolName === "goal");
-	assert.ok(goalEvent, "real goal tool call is included");
-	assert.equal(goalEvent.toolCallId, "goal-call");
-	assert.equal(goalEvent.arguments, JSON.stringify(GOAL));
-	assert.equal(goalEvent.outcome, "success");
-	assert.equal(goalEvent.result, "Supervisor goal armed.");
-	assert.equal(goalEvent.pairing, "paired");
-	assert.ok(evidence.events.some((event) =>
-		event.type === "assistant_text" && event.text === "Implemented the goal."
-	));
+	const lines = evidence.split("\n");
+	const goalEventIndex = lines.indexOf('Tool: "goal" "goal-call" paired success');
+	assert.notEqual(goalEventIndex, -1, "real goal tool call is included");
+	assert.deepEqual(lines.slice(goalEventIndex, goalEventIndex + 3), [
+		'Tool: "goal" "goal-call" paired success',
+		`Arguments: ${JSON.stringify(GOAL)}`,
+		'Result: "Supervisor goal armed."',
+	]);
+	assert.equal(lines.includes('Assistant: "Implemented the goal."'), true);
 	assert.equal(h.goalExists(), false);
 	assert.equal(h.faux.getPendingResponseCount(), 0);
 	assert.deepEqual(h.extensionErrors, []);
@@ -143,16 +141,16 @@ test("SDK interactive session: need_work injects instructions, runs another turn
 	assert.equal(reviewerContexts.length, 2);
 	const firstEvidence = reviewEvidence(reviewerContexts[0]);
 	const secondEvidence = reviewEvidence(reviewerContexts[1]);
-	assert.ok(firstEvidence.events.some((event) =>
-		event.type === "assistant_text" && event.text === "Initial implementation."
-	));
-	assert.equal(firstEvidence.events.some((event) =>
-		event.type === "assistant_text" && event.text === "Added the regression test."
-	), false);
+	const firstLines = firstEvidence.split("\n");
+	const secondLines = secondEvidence.split("\n");
+	assert.equal(firstLines.includes('Assistant: "Initial implementation."'), true);
+	assert.equal(firstLines.includes('Assistant: "Added the regression test."'), false);
 	for (const text of ["Initial implementation.", "Added the regression test."]) {
-		assert.ok(secondEvidence.events.some((event) =>
-			event.type === "assistant_text" && event.text === text
-		), `second review includes ${text}`);
+		assert.equal(
+			secondLines.includes(`Assistant: ${JSON.stringify(text)}`),
+			true,
+			`second review includes ${text}`,
+		);
 	}
 	assert.equal(h.goalExists(), false);
 	assert.equal(h.faux.getPendingResponseCount(), 0);

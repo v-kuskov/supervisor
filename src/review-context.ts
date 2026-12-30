@@ -66,6 +66,38 @@ function textBlocks(content: readonly { type: string }[]): string {
 		.join("\n");
 }
 
+function singleLine(value: string): string {
+	return value
+		.replace(/\r/g, "\\r")
+		.replace(/\n/g, "\\n")
+		.replace(/\u0085/g, "\\u0085")
+		.replace(/\u2028/g, "\\u2028")
+		.replace(/\u2029/g, "\\u2029");
+}
+
+export function quoteReviewText(value: string): string {
+	return singleLine(JSON.stringify(value));
+}
+
+function truncation(fields: readonly TruncatedField[]): string {
+	return fields.length > 0 ? ` [truncated: ${fields.join(",")}]` : "";
+}
+
+function renderEvent(event: ReviewEvent): string[] {
+	if (event.type === "assistant_text") {
+		return [`Assistant: ${quoteReviewText(event.text)}${truncation(event.truncated)}`];
+	}
+	const lines = [
+		`Tool: ${quoteReviewText(event.toolName)} ${quoteReviewText(event.toolCallId)} ${event.pairing} ${event.outcome}${truncation(event.truncated)}`,
+	];
+	if (event.arguments !== null) lines.push(`Arguments: ${singleLine(event.arguments)}`);
+	if (event.argumentsError !== undefined) {
+		lines.push(`Arguments error: ${quoteReviewText(event.argumentsError)}`);
+	}
+	if (event.result !== null) lines.push(`Result: ${quoteReviewText(event.result)}`);
+	return lines;
+}
+
 function resultText(message: ToolResultMessage): BoundedText {
 	const text = textBlocks(message.content);
 	if (!message.content.some((block) => block.type === "image")) {
@@ -153,8 +185,8 @@ function attachResult(event: ReviewEvent, message: ToolResultMessage): void {
  * A result pairs with the oldest earlier unpaired call with the same toolCallId.
  * Field caps are applied first. Selection then reserves the last assistant message's
  * text event and considers every other whole event newest first, retaining it when the
- * complete serialized document remains within TOTAL_EVIDENCE_CODE_UNITS. Retained events
- * are emitted in original order, and omittedEvents reports every event left out.
+ * complete rendered document remains within TOTAL_EVIDENCE_CODE_UNITS. Retained events
+ * are emitted in original order, and the header reports every event left out.
  */
 export function projectReviewEvidence(messages: readonly Message[]): string | undefined {
 	const lastAssistantIndex = messages.findLastIndex((message) => message.role === "assistant");
@@ -195,14 +227,11 @@ export function projectReviewEvidence(messages: readonly Message[]): string | un
 	const selected = events.map((_, index) => index === finalTextIndex);
 	function serialize(): string {
 		const retained = events.filter((_, index) => selected[index]);
-		return JSON.stringify({
-			version: 1,
-			policy: "latest-fit-v1",
-			budgetCodeUnits: TOTAL_EVIDENCE_CODE_UNITS,
-			totalEvents: events.length,
-			omittedEvents: events.length - retained.length,
-			events: retained,
-		});
+		const omitted = events.length - retained.length;
+		return [
+			`Work evidence: ${events.length} events, ${omitted} omitted`,
+			...retained.flatMap(renderEvent),
+		].join("\n");
 	}
 
 	let serialized = serialize();
