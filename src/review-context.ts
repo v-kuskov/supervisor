@@ -34,6 +34,7 @@ type ReviewEvent =
 			argumentsError?: string;
 			outcome: "success" | "error" | "missing_result";
 			result: string | null;
+			hasResultText: boolean;
 			pairing: "paired" | "unmatched_call" | "unmatched_result";
 			truncated: TruncatedField[];
 	  };
@@ -41,6 +42,10 @@ type ReviewEvent =
 interface BoundedText {
 	text: string;
 	truncated: boolean;
+}
+
+interface ResultText extends BoundedText {
+	hasText: boolean;
 }
 
 function boundText(value: string, limit: number, truncationMarker = ""): BoundedText {
@@ -56,10 +61,15 @@ function boundText(value: string, limit: number, truncationMarker = ""): Bounded
 	return { text: value.slice(0, end) + truncationMarker, truncated: true };
 }
 
-function textBlocks(content: readonly { type: string }[]): string {
+function hasText(value: string): boolean {
+	return value.replace(/[\s\u0085]/g, "").length > 0;
+}
+
+function textBlocks(content: readonly { type: string }[], omitEmpty = false): string {
 	return content
 		.filter((block): block is TextContent => block.type === "text")
 		.map((block) => block.text)
+		.filter((text) => !omitEmpty || hasText(text))
 		.join("\n");
 }
 
@@ -87,8 +97,9 @@ function renderEvent(event: ReviewEvent): string {
 	const details: string[] = [];
 	if (event.outcome === "missing_result") details.push("missing result");
 	if (event.pairing === "unmatched_result") details.push("unmatched result");
-	if (event.outcome === "error" && event.result !== null) {
-		details.push(singleLine(event.result));
+	if (event.outcome === "error") {
+		if (!event.hasResultText) details.push("error");
+		if (event.result) details.push(event.result);
 	}
 	if (event.argumentsError !== undefined) details.push(singleLine(event.argumentsError));
 	const target = event.target ? ` ${singleLine(event.target)}` : "";
@@ -96,21 +107,42 @@ function renderEvent(event: ReviewEvent): string {
 	return `${singleLine(event.toolName)}${target}${suffix}${truncation(event.truncated)}`;
 }
 
-function resultText(message: ToolResultMessage): BoundedText {
-	const text = textBlocks(message.content);
-	if (!message.content.some((block) => block.type === "image")) {
-		return boundText(text, RESULT_CODE_UNITS);
+function boundRenderedText(value: string, limit: number): ResultText {
+	let end = 0;
+	let renderedLength = 0;
+	while (end < value.length) {
+		const character = String.fromCodePoint(value.codePointAt(end)!);
+		const escapedLength = character === "\r" || character === "\n" ? 2
+			: character === "\u0085" || character === "\u2028" || character === "\u2029" ? 6
+			: character.length;
+		if (renderedLength + escapedLength > limit) break;
+		end += character.length;
+		renderedLength += escapedLength;
 	}
-	const suffix = text ? `\n${IMAGE_OMISSION_MARKER}` : IMAGE_OMISSION_MARKER;
-	const bounded = boundText(text, RESULT_CODE_UNITS - suffix.length);
+	const text = value.slice(0, end);
 	return {
-		text: `${bounded.text}${suffix}`,
+		text: singleLine(text),
+		truncated: end < value.length,
+		hasText: hasText(text),
+	};
+}
+
+function resultText(message: ToolResultMessage): ResultText {
+	const text = textBlocks(message.content);
+	const hasImage = message.content.some((block) => block.type === "image");
+	const suffix = hasImage
+		? hasText(text) ? `\\n${IMAGE_OMISSION_MARKER}` : IMAGE_OMISSION_MARKER
+		: "";
+	const bounded = boundRenderedText(text, RESULT_CODE_UNITS - suffix.length);
+	return {
+		text: bounded.hasText ? `${bounded.text}${suffix}` : hasImage ? IMAGE_OMISSION_MARKER : "",
 		truncated: bounded.truncated,
+		hasText: bounded.hasText,
 	};
 }
 
 function assistantEvent(text: string): ReviewEvent | undefined {
-	if (!text) return undefined;
+	if (!hasText(text)) return undefined;
 	const bounded = boundText(text, ASSISTANT_TEXT_CODE_UNITS);
 	return {
 		type: "assistant_text",
@@ -159,6 +191,7 @@ function toolEvent(call: ToolCall): ReviewEvent {
 		...(argumentsError ? { argumentsError: argumentsError.text } : {}),
 		outcome: "missing_result",
 		result: null,
+		hasResultText: false,
 		pairing: "unmatched_call",
 		truncated,
 	};
@@ -176,6 +209,7 @@ function unmatchedResultEvent(message: ToolResultMessage): ReviewEvent {
 		target: "",
 		outcome: message.isError ? "error" : "success",
 		result: result.text,
+		hasResultText: result.hasText,
 		pairing: "unmatched_result",
 		truncated,
 	};
@@ -187,6 +221,7 @@ function attachResult(event: ReviewEvent, message: ToolResultMessage): void {
 	event.pairing = "paired";
 	event.outcome = message.isError ? "error" : "success";
 	event.result = result.text;
+	event.hasResultText = result.hasText;
 	if (result.truncated && message.isError) event.truncated.push("result");
 }
 
@@ -211,7 +246,7 @@ export function projectReviewEvidence(messages: readonly Message[]): string | un
 	for (let messageIndex = 0; messageIndex < messages.length; messageIndex += 1) {
 		const message = messages[messageIndex]!;
 		if (message.role === "assistant") {
-			const text = assistantEvent(textBlocks(message.content));
+			const text = assistantEvent(textBlocks(message.content, true));
 			if (text) {
 				events.push(text);
 				finalTextIndex = events.length - 1;

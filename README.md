@@ -75,7 +75,7 @@ On `agent_before_settle` with outcome `completed`, supervisor loads the goal and
 
 No assistant or tool messages are replayed. The single user message avoids consecutive user roles for providers that reject them.
 
-The evidence is a chronological transcript with one single-line event per assistant-text or tool event. The `Work evidence: N events, M omitted` header and every retained event are separated by exactly one empty line, with no trailing blank line. Every nonempty assistant message contributes its joined text blocks as plain text, without an `Assistant:` prefix or surrounding JSON quotes, followed by its tool calls. Empty assistant text creates no event. Successful calls render as `name target`; successful result text is omitted. For example:
+The evidence is a chronological transcript with one single-line event per assistant-text or tool event. The `Work evidence: N events, M omitted` header and every retained event are separated by exactly one empty line, with no trailing blank line. Every nonempty assistant message contributes its joined, nonempty text blocks as plain text, without an `Assistant:` prefix or surrounding JSON quotes, followed by its tool calls. Empty and whitespace-only assistant text blocks create no event or separator. Successful calls render as `name target`; successful result text is omitted. For example:
 
 ```text
 Work evidence: 8 events, 0 omitted
@@ -97,7 +97,7 @@ edit .scratch/generate-exact-review-output.mjs
 bash node ...: missing result
 ```
 
-Known targets are the `path` for `read`, `write`, and `edit`; only the `command` for `bash` (its timeout and other arguments are omitted); `description` for `Agent`; `topic` for `compress`; and `agent_id` for `get_subagent_result` and `steer_subagent`. A known tool without a string target has no target rather than falling back to all arguments. Other tools use bounded serialized arguments as the target. Failures append bounded result text after `: `, and calls without results append `missing result`. Malformed-argument errors remain visible after the colon even when the result itself is successful. Unmatched successful results render as `name: unmatched result` so they are not silently lost; unmatched errors also include their result. Multiple details on one line are separated by `; `.
+Known targets are the `path` for `read`, `write`, and `edit`; only the `command` for `bash` (its timeout and other arguments are omitted); `description` for `Agent`; `topic` for `compress`; and `agent_id` for `get_subagent_result` and `steer_subagent`. A known tool without a string target has no target rather than falling back to all arguments. Other tools use bounded serialized arguments as the target. Failures append bounded result text after `: `, or `error` when the result has no non-whitespace text; calls without results append `missing result`. Malformed-argument errors remain visible after the colon even when the result itself is successful. Unmatched successful results render as `name: unmatched result` so they are not silently lost; unmatched errors also include their result. Multiple details on one line are separated by `; `.
 
 A tool result pairs with the oldest earlier unmatched call with the same raw `toolCallId`. An assistant message is still required for the projection to return evidence, preserving the reviewer's final-assistant availability check. User and system messages remain excluded.
 
