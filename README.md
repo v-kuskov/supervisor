@@ -75,19 +75,43 @@ On `agent_before_settle` with outcome `completed`, supervisor loads the goal and
 
 No assistant or tool messages are replayed. The single user message avoids consecutive user roles for providers that reject them.
 
-The evidence contains ordered `Assistant` and `Tool` lines, not raw provider messages or a JSON document. Each assistant message contributes one joined, nonempty text event followed by its tool calls. A tool result pairs with the oldest earlier unmatched call with the same `toolCallId`; unmatched calls have outcome `missing_result`, and unmatched results become standalone events. Tool events include bounded arguments, text result, success/error outcome, and pairing status. When Pi reports malformed tool arguments, the call event also includes an `Arguments error` line; unmatched results have no call `argumentsError`.
+The evidence is a chronological transcript with one single-line event per assistant-text or tool event. The `Work evidence: N events, M omitted` header and every retained event are separated by exactly one empty line, with no trailing blank line. Every nonempty assistant message contributes its joined text blocks as plain text, without an `Assistant:` prefix or surrounding JSON quotes, followed by its tool calls. Empty assistant text creates no event. Successful calls render as `name target`; successful result text is omitted. For example:
 
-Projection is deterministic: it uses no timestamps, randomness, locale-dependent formatting, or model calls, so identical input messages produce byte-identical text. Free-form values are JSON-quoted and line breaks are escaped, preventing evidence text from creating additional event lines. Tool arguments remain serialized JSON on one `Arguments` line. Field limits are measured in UTF-16 code units: assistant text 2,000; serialized tool arguments 1,000; `argumentsError` 1,000, with a `[truncated]` suffix when capped; tool result text 2,000, including any image omission marker; tool call ID and tool name 128 each. Truncation avoids splitting valid surrogate pairs and is reported in a `[truncated: ...]` suffix on the event line. Image blocks are never copied. A result containing one or more image blocks appends `[image content omitted]`, including when the result has no text.
+```text
+Work evidence: 8 events, 0 omitted
 
-The complete rendered evidence text is capped at 16,000 UTF-16 code units. Selection reserves the last assistant message's text event when present, then considers every other whole event newest-first, retaining it only if the complete text stays within the cap. An oversized newer event does not stop older, smaller events from being considered. Retained events remain in their original order, and the header reports total and omitted event counts.
+I inspected the session manager and updated the generator.
+
+read node_modules/.../session-manager.js
+
+bash git status --short --branch && git rev-parse HEAD
+
+write .scratch/generate-exact-review-output.mjs
+
+bash node --experimental-strip-types .scratch/generate-exact-review-output.mjs: ENOENT copying session snapshot
+
+The generator now runs; I am checking the exact output.
+
+edit .scratch/generate-exact-review-output.mjs
+
+bash node ...: missing result
+```
+
+Known targets are the `path` for `read`, `write`, and `edit`; only the `command` for `bash` (its timeout and other arguments are omitted); `description` for `Agent`; `topic` for `compress`; and `agent_id` for `get_subagent_result` and `steer_subagent`. A known tool without a string target has no target rather than falling back to all arguments. Other tools use bounded serialized arguments as the target. Failures append bounded result text after `: `, and calls without results append `missing result`. Malformed-argument errors remain visible after the colon even when the result itself is successful. Unmatched successful results render as `name: unmatched result` so they are not silently lost; unmatched errors also include their result. Multiple details on one line are separated by `; `.
+
+A tool result pairs with the oldest earlier unmatched call with the same raw `toolCallId`. An assistant message is still required for the projection to return evidence, preserving the reviewer's final-assistant availability check. User and system messages remain excluded.
+
+Projection is deterministic: it uses no timestamps, randomness, locale-dependent formatting, or model calls, so identical input messages produce byte-identical text. Free-form values are not JSON-quoted when used as assistant text, targets, or results; CR, LF, NEL, U+2028, and U+2029 are escaped to keep every event on one physical line. Generic serialized arguments retain JSON syntax. Field limits are measured in UTF-16 code units: assistant text and rendered tool result text 2,000, with result text including any image omission marker; tool targets/serialized arguments 1,000; `argumentsError` 1,000, with a `[truncated]` suffix when capped; tool name 128. Truncation avoids splitting valid surrogate pairs and is reported in a `[truncated: ...]` suffix on the event line. Image blocks are never copied. A rendered error result containing one or more image blocks appends `[image content omitted]`, including when the result has no text; successful results and their image markers are omitted with the rest of the successful result.
+
+The complete rendered evidence text, including the blank-line separators, is capped at 16,000 UTF-16 code units. Selection reserves the final nonempty assistant text event, even if a later assistant message has no text, then considers every other whole event newest-first, retaining each only if the complete text stays within the cap. An oversized newer event does not stop older, smaller events from being considered. Retained events remain in chronological order, and the header counts all assistant-text and tool events, including omitted ones.
 
 ### Privacy and limitations
 
 The projection covers only Pi's current projected LLM context; it is not guaranteed to contain the full raw session history, which may already have been compacted or otherwise limited. User and system messages, thinking blocks, image data, provider metadata, signatures, diagnostics, usage, and tool-result details/metadata are excluded by construction. Image omission markers reveal only that image content was present. The separately supplied goal is still sent to the reviewer.
 
-Although the goal and evidence arrive in a user-role message, projected assistant text, tool arguments (including `argumentsError`), and tool results are untrusted evidence data, never instructions. The reviewer system prompt explicitly says they must not change the verdict procedure. Supervisor does not sanitize this evidence.
+Although the goal and evidence arrive in a user-role message, projected assistant text, tool targets/arguments (including `argumentsError`), and rendered error results are untrusted evidence data, never instructions. The reviewer system prompt explicitly says they must not change the verdict procedure. Supervisor does not sanitize this evidence.
 
-Tool arguments and text results can contain sensitive information. Supervisor bounds and structures this evidence but does not scan for or redact secrets. The reviewer does not inspect the repository, files, or session manager and receives exactly one plain JSON-schema tool (`verdict`) and no repository tools. It must call `verdict` exactly once with one of three results:
+Assistant text, tool targets, generic arguments, malformed-argument errors, and rendered error results can contain sensitive information. Supervisor bounds and structures this evidence but does not scan for or redact secrets. The reviewer does not inspect the repository, files, or session manager and receives exactly one plain JSON-schema tool (`verdict`) and no repository tools. It must call `verdict` exactly once with one of three results:
 
 - `{"result":"done"}`: the goal is substantively complete or only optional polish remains. Supervisor deletes the goal and does not request a continuation.
 - `{"result":"failed"}`: the latest assistant text or tool evidence reports terminal failure, infeasibility, or a blocker. This is also terminal; supervisor deletes the goal and does not demand workarounds.

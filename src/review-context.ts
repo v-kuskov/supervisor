@@ -7,7 +7,6 @@ import type {
 
 const TOTAL_EVIDENCE_CODE_UNITS = 16_000;
 const ASSISTANT_TEXT_CODE_UNITS = 2_000;
-const TOOL_CALL_ID_CODE_UNITS = 128;
 const TOOL_NAME_CODE_UNITS = 128;
 const ARGUMENTS_CODE_UNITS = 1_000;
 const ARGUMENTS_ERROR_CODE_UNITS = 1_000;
@@ -17,7 +16,6 @@ const IMAGE_OMISSION_MARKER = "[image content omitted]";
 
 type TruncatedField =
 	| "text"
-	| "toolCallId"
 	| "toolName"
 	| "arguments"
 	| "argumentsError"
@@ -31,9 +29,8 @@ type ReviewEvent =
 	  }
 	| {
 			type: "tool";
-			toolCallId: string;
 			toolName: string;
-			arguments: string | null;
+			target: string;
 			argumentsError?: string;
 			outcome: "success" | "error" | "missing_result";
 			result: string | null;
@@ -83,19 +80,20 @@ function truncation(fields: readonly TruncatedField[]): string {
 	return fields.length > 0 ? ` [truncated: ${fields.join(",")}]` : "";
 }
 
-function renderEvent(event: ReviewEvent): string[] {
+function renderEvent(event: ReviewEvent): string {
 	if (event.type === "assistant_text") {
-		return [`Assistant: ${quoteReviewText(event.text)}${truncation(event.truncated)}`];
+		return `${singleLine(event.text)}${truncation(event.truncated)}`;
 	}
-	const lines = [
-		`Tool: ${quoteReviewText(event.toolName)} ${quoteReviewText(event.toolCallId)} ${event.pairing} ${event.outcome}${truncation(event.truncated)}`,
-	];
-	if (event.arguments !== null) lines.push(`Arguments: ${singleLine(event.arguments)}`);
-	if (event.argumentsError !== undefined) {
-		lines.push(`Arguments error: ${quoteReviewText(event.argumentsError)}`);
+	const details: string[] = [];
+	if (event.outcome === "missing_result") details.push("missing result");
+	if (event.pairing === "unmatched_result") details.push("unmatched result");
+	if (event.outcome === "error" && event.result !== null) {
+		details.push(singleLine(event.result));
 	}
-	if (event.result !== null) lines.push(`Result: ${quoteReviewText(event.result)}`);
-	return lines;
+	if (event.argumentsError !== undefined) details.push(singleLine(event.argumentsError));
+	const target = event.target ? ` ${singleLine(event.target)}` : "";
+	const suffix = details.length > 0 ? `: ${details.join("; ")}` : "";
+	return `${singleLine(event.toolName)}${target}${suffix}${truncation(event.truncated)}`;
 }
 
 function resultText(message: ToolResultMessage): BoundedText {
@@ -121,10 +119,28 @@ function assistantEvent(text: string): ReviewEvent | undefined {
 	};
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function toolTarget(call: ToolCall, args: BoundedText): BoundedText {
+	const key = call.name === "bash" ? "command"
+		: call.name === "read" || call.name === "write" || call.name === "edit" ? "path"
+		: call.name === "Agent" ? "description"
+		: call.name === "compress" ? "topic"
+		: call.name === "get_subagent_result" || call.name === "steer_subagent" ? "agent_id"
+		: undefined;
+	if (key === undefined) return args;
+	const value = isRecord(call.arguments) ? call.arguments[key] : undefined;
+	return typeof value === "string"
+		? boundText(value, ARGUMENTS_CODE_UNITS)
+		: { text: "", truncated: false };
+}
+
 function toolEvent(call: ToolCall): ReviewEvent {
-	const id = boundText(call.id, TOOL_CALL_ID_CODE_UNITS);
 	const name = boundText(call.name, TOOL_NAME_CODE_UNITS);
 	const args = boundText(JSON.stringify(call.arguments), ARGUMENTS_CODE_UNITS);
+	const target = toolTarget(call, args);
 	const argumentsError = typeof call.argumentsError === "string"
 		? boundText(
 			call.argumentsError,
@@ -133,15 +149,13 @@ function toolEvent(call: ToolCall): ReviewEvent {
 		)
 		: undefined;
 	const truncated: TruncatedField[] = [];
-	if (id.truncated) truncated.push("toolCallId");
 	if (name.truncated) truncated.push("toolName");
-	if (args.truncated) truncated.push("arguments");
+	if (target.truncated) truncated.push("arguments");
 	if (argumentsError?.truncated) truncated.push("argumentsError");
 	return {
 		type: "tool",
-		toolCallId: id.text,
 		toolName: name.text,
-		arguments: args.text,
+		target: target.text,
 		...(argumentsError ? { argumentsError: argumentsError.text } : {}),
 		outcome: "missing_result",
 		result: null,
@@ -151,18 +165,15 @@ function toolEvent(call: ToolCall): ReviewEvent {
 }
 
 function unmatchedResultEvent(message: ToolResultMessage): ReviewEvent {
-	const id = boundText(message.toolCallId, TOOL_CALL_ID_CODE_UNITS);
 	const name = boundText(message.toolName, TOOL_NAME_CODE_UNITS);
 	const result = resultText(message);
 	const truncated: TruncatedField[] = [];
-	if (id.truncated) truncated.push("toolCallId");
 	if (name.truncated) truncated.push("toolName");
-	if (result.truncated) truncated.push("result");
+	if (result.truncated && message.isError) truncated.push("result");
 	return {
 		type: "tool",
-		toolCallId: id.text,
 		toolName: name.text,
-		arguments: null,
+		target: "",
 		outcome: message.isError ? "error" : "success",
 		result: result.text,
 		pairing: "unmatched_result",
@@ -176,17 +187,18 @@ function attachResult(event: ReviewEvent, message: ToolResultMessage): void {
 	event.pairing = "paired";
 	event.outcome = message.isError ? "error" : "success";
 	event.result = result.text;
-	if (result.truncated) event.truncated.push("result");
+	if (result.truncated && message.isError) event.truncated.push("result");
 }
 
 /**
  * Projects Pi's current LLM context into bounded evidence. Events follow message order.
- * Each assistant message contributes one joined text event followed by its tool calls.
- * A result pairs with the oldest earlier unpaired call with the same toolCallId.
- * Field caps are applied first. Selection then reserves the last assistant message's
- * text event and considers every other whole event newest first, retaining it when the
- * complete rendered document remains within TOTAL_EVIDENCE_CODE_UNITS. Retained events
- * are emitted in original order, and the header reports every event left out.
+ * Each assistant message contributes one joined, nonempty text event followed by its tool calls.
+ * A result pairs with the oldest earlier unpaired call with the same raw toolCallId.
+ * Field caps are applied first. Selection then reserves the final nonempty assistant
+ * text event and considers every other whole event newest first, retaining
+ * it when the complete rendered document remains within TOTAL_EVIDENCE_CODE_UNITS.
+ * Retained events are emitted in original order with one empty line between events,
+ * and the header reports every event left out.
  */
 export function projectReviewEvidence(messages: readonly Message[]): string | undefined {
 	const lastAssistantIndex = messages.findLastIndex((message) => message.role === "assistant");
@@ -202,7 +214,7 @@ export function projectReviewEvidence(messages: readonly Message[]): string | un
 			const text = assistantEvent(textBlocks(message.content));
 			if (text) {
 				events.push(text);
-				if (messageIndex === lastAssistantIndex) finalTextIndex = events.length - 1;
+				finalTextIndex = events.length - 1;
 			}
 			for (const block of message.content) {
 				if (block.type !== "toolCall") continue;
@@ -230,8 +242,8 @@ export function projectReviewEvidence(messages: readonly Message[]): string | un
 		const omitted = events.length - retained.length;
 		return [
 			`Work evidence: ${events.length} events, ${omitted} omitted`,
-			...retained.flatMap(renderEvent),
-		].join("\n");
+			...retained.map(renderEvent),
+		].join("\n\n");
 	}
 
 	let serialized = serialize();

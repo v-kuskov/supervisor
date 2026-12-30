@@ -74,15 +74,16 @@ test("SDK interactive session: a completed turn is reviewed at low reasoning and
 	assert.deepEqual(reviewerOptions.map((options) => options?.reasoning), ["low"]);
 	assert.equal(reviewerContexts.length, 1);
 	const evidence = reviewEvidence(reviewerContexts[0]);
-	const lines = evidence.split("\n");
-	const goalEventIndex = lines.indexOf('Tool: "goal" "goal-call" paired success');
-	assert.notEqual(goalEventIndex, -1, "real goal tool call is included");
-	assert.deepEqual(lines.slice(goalEventIndex, goalEventIndex + 3), [
-		'Tool: "goal" "goal-call" paired success',
-		`Arguments: ${JSON.stringify(GOAL)}`,
-		'Result: "Supervisor goal armed."',
+	const events = evidence.split("\n\n");
+	const goalEvent = `goal ${JSON.stringify(GOAL)}`;
+	assert.deepEqual(events, [
+		"Work evidence: 2 events, 0 omitted",
+		goalEvent,
+		"Implemented the goal.",
 	]);
-	assert.equal(lines.includes('Assistant: "Implemented the goal."'), true);
+	assert.equal(evidence.includes('Assistant: "Implemented the goal."'), false);
+	assert.equal(evidence.includes('"Implemented the goal."'), false);
+	assert.equal(evidence.includes("Supervisor goal armed."), false);
 	assert.equal(h.goalExists(), false);
 	assert.equal(h.faux.getPendingResponseCount(), 0);
 	assert.deepEqual(h.extensionErrors, []);
@@ -141,17 +142,20 @@ test("SDK interactive session: need_work injects instructions, runs another turn
 	assert.equal(reviewerContexts.length, 2);
 	const firstEvidence = reviewEvidence(reviewerContexts[0]);
 	const secondEvidence = reviewEvidence(reviewerContexts[1]);
-	const firstLines = firstEvidence.split("\n");
-	const secondLines = secondEvidence.split("\n");
-	assert.equal(firstLines.includes('Assistant: "Initial implementation."'), true);
-	assert.equal(firstLines.includes('Assistant: "Added the regression test."'), false);
-	for (const text of ["Initial implementation.", "Added the regression test."]) {
-		assert.equal(
-			secondLines.includes(`Assistant: ${JSON.stringify(text)}`),
-			true,
-			`second review includes ${text}`,
-		);
-	}
+	const firstEvents = firstEvidence.split("\n\n");
+	const secondEvents = secondEvidence.split("\n\n");
+	const goalEvent = `goal ${JSON.stringify(GOAL)}`;
+	assert.deepEqual(firstEvents, [
+		"Work evidence: 2 events, 0 omitted",
+		goalEvent,
+		"Initial implementation.",
+	]);
+	assert.deepEqual(secondEvents, [
+		"Work evidence: 3 events, 0 omitted",
+		goalEvent,
+		"Initial implementation.",
+		"Added the regression test.",
+	]);
 	assert.equal(h.goalExists(), false);
 	assert.equal(h.faux.getPendingResponseCount(), 0);
 	assert.ok(h.session.messages.some((message) =>
